@@ -1,4 +1,12 @@
 import { extractJson } from './json-extract';
+import { translate, type Locale } from './i18n';
+import {
+  findProfile,
+  getSettings,
+  resolveSearchConfig,
+  type AppSettings,
+  type ModelProfile,
+} from './settings';
 import type { AgentModelConfig, LLMProvider } from './types';
 
 export interface LLMMessage {
@@ -14,6 +22,8 @@ export interface LLMCallOptions {
   jsonMode?: boolean;
   onDelta?: (text: string) => void;
   signal?: AbortSignal;
+  /** Language of the errors this call may surface to the user. */
+  locale?: Locale;
 }
 
 export interface ProviderStatus {
@@ -33,8 +43,27 @@ export interface ProviderStatus {
     model?: string;
     baseUrl?: string;
   };
+  /** Configured model profiles, without their keys. */
+  profiles: Array<{
+    id: string;
+    name: string;
+    provider: LLMProvider;
+    defaultModel: string;
+    baseUrl?: string;
+    configured: boolean;
+  }>;
+  defaultProfileId?: string;
+  auxProfileId?: string;
+  auxModel?: string;
   /** Configuration warnings the UI should surface instead of failing silently. */
   warnings: string[];
+}
+
+export interface ResolvedProvider {
+  provider: LLMProvider;
+  model: string;
+  baseUrl?: string;
+  apiKey?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -48,11 +77,16 @@ function getTimeoutMs(): number {
  * Combines the caller's abort signal (pause / shutdown) with a per-request timeout.
  * A timeout aborts with a plain Error so callers can tell it apart from a user pause.
  */
-function withTimeout(parent: AbortSignal | undefined): { signal: AbortSignal; dispose: () => void } {
+function withTimeout(
+  parent: AbortSignal | undefined,
+  locale: Locale = 'en'
+): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
   const timeoutMs = getTimeoutMs();
   const timer = setTimeout(() => {
-    controller.abort(new Error(`LLM request timed out after ${timeoutMs}ms`));
+    controller.abort(
+      new Error(translate(locale, 'LLM request timed out after {ms}ms', { ms: timeoutMs }))
+    );
   }, timeoutMs);
 
   const onParentAbort = () => controller.abort(parent?.reason);
@@ -87,8 +121,44 @@ export interface AuxModelStatus {
  * routing, research planning). Misconfigurations are reported instead of
  * silently sending a model name to the wrong provider.
  */
-export function getAuxModelStatus(): AuxModelStatus {
+export function getAuxModelStatus(locale: Locale = 'en'): AuxModelStatus {
+  const settings = getSettings();
   const warnings: string[] = [];
+
+  const auxProfile = findProfile(settings, settings.auxProfileId);
+  if (settings.auxProfileId && !auxProfile) {
+    warnings.push(
+      translate(
+        locale,
+        'The auxiliary model profile "{id}" no longer exists, so auxiliary calls use the default model.',
+        { id: settings.auxProfileId }
+      )
+    );
+  }
+
+  if (auxProfile) {
+    const resolved = resolveProfileProvider(auxProfile, settings.auxModel);
+    if (
+      !resolved.apiKey &&
+      !(resolved.provider === 'openai' && isLocalUrl(resolved.baseUrl || ''))
+    ) {
+      warnings.push(
+        translate(
+          locale,
+          'The auxiliary profile "{name}" has no usable API key, so moderator routing and research planning fail until one is configured.',
+          { name: auxProfile.name }
+        )
+      );
+    }
+    return {
+      configured: true,
+      provider: resolved.provider,
+      model: resolved.model,
+      baseUrl: resolved.baseUrl,
+      warnings,
+    };
+  }
+
   const rawProvider = (process.env.LLM_AUX_PROVIDER || '').trim().toLowerCase();
   const model = (process.env.LLM_AUX_MODEL || '').trim();
   const rawBaseUrl = (process.env.LLM_AUX_BASE_URL || '').trim();
@@ -100,13 +170,21 @@ export function getAuxModelStatus(): AuxModelStatus {
 
   if (rawProvider && !validProvider) {
     warnings.push(
-      `LLM_AUX_PROVIDER="${rawProvider}" is not supported (openai | gemini | anthropic); the aux model falls back to the default provider.`
+      translate(
+        locale,
+        'LLM_AUX_PROVIDER="{value}" is not supported (openai | gemini | anthropic); the aux model falls back to the default provider.',
+        { value: rawProvider }
+      )
     );
   }
 
   if (model && !validProvider) {
     warnings.push(
-      `LLM_AUX_MODEL="${model}" is set without LLM_AUX_PROVIDER, so it will be sent to the default provider (${resolveProvider().provider}). Set LLM_AUX_PROVIDER if the aux model is hosted on a different provider.`
+      translate(
+        locale,
+        'LLM_AUX_MODEL="{model}" is set without LLM_AUX_PROVIDER, so it will be sent to the default provider ({provider}). Set LLM_AUX_PROVIDER if the aux model is hosted on a different provider.',
+        { model, provider: resolveProvider().provider }
+      )
     );
   }
 
@@ -116,11 +194,19 @@ export function getAuxModelStatus(): AuxModelStatus {
       baseUrl = rawBaseUrl.replace(/\/+$/, '');
       if (!isLocalUrl(baseUrl)) {
         warnings.push(
-          `LLM_AUX_BASE_URL="${baseUrl}" is not a local endpoint, so OPENAI_API_KEY is never sent to it. Use a local Ollama/vLLM server, or configure a remote provider through OPENAI_BASE_URL instead.`
+          translate(
+            locale,
+            'LLM_AUX_BASE_URL="{url}" is not a local endpoint, so OPENAI_API_KEY is never sent to it. Use a local Ollama/vLLM server, or configure a remote provider through OPENAI_BASE_URL instead.',
+            { url: baseUrl }
+          )
         );
       }
     } else {
-      warnings.push(`LLM_AUX_BASE_URL="${rawBaseUrl}" is not a valid http(s) URL and is ignored.`);
+      warnings.push(
+        translate(locale, 'LLM_AUX_BASE_URL="{url}" is not a valid http(s) URL and is ignored.', {
+          url: rawBaseUrl,
+        })
+      );
     }
   }
 
@@ -138,6 +224,13 @@ export function getAuxModelStatus(): AuxModelStatus {
  * Falls back to the default provider/model when unset.
  */
 export function getAuxModelConfig(): AgentModelConfig | undefined {
+  const settings = getSettings();
+  const auxProfile = findProfile(settings, settings.auxProfileId);
+  if (auxProfile) {
+    // Only the reference travels with the call: the key stays in the settings file.
+    return { profileId: auxProfile.id, model: settings.auxModel || undefined };
+  }
+
   const status = getAuxModelStatus();
   if (!status.configured) return undefined;
 
@@ -180,12 +273,98 @@ function isLocalUrl(url: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(url.trim());
 }
 
-export function resolveProvider(override?: AgentModelConfig): {
-  provider: LLMProvider;
-  model: string;
-  baseUrl?: string;
-  apiKey?: string;
-} {
+function envDefaultModel(provider: LLMProvider): string {
+  if (provider === 'gemini') return process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  if (provider === 'anthropic') {
+    return process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514';
+  }
+  return process.env.OPENAI_MODEL || 'gpt-4o-mini';
+}
+
+function envKeyFor(provider: LLMProvider): string | undefined {
+  if (provider === 'gemini') return process.env.GEMINI_API_KEY;
+  if (provider === 'anthropic') return process.env.ANTHROPIC_API_KEY;
+  return process.env.OPENAI_API_KEY;
+}
+
+/**
+ * Resolves a profile into a concrete endpoint, model and key. A key is only
+ * ever sent to the endpoint it belongs to: a profile that points at a remote
+ * OpenAI-compatible host never falls back to the server's OPENAI_API_KEY.
+ */
+export function resolveProfileProvider(
+  profile: ModelProfile,
+  modelOverride?: string
+): ResolvedProvider {
+  const model = modelOverride || profile.defaultModel || envDefaultModel(profile.provider);
+
+  if (profile.provider !== 'openai') {
+    return {
+      provider: profile.provider,
+      model,
+      apiKey: profile.apiKey || envKeyFor(profile.provider),
+    };
+  }
+
+  const baseUrl = (
+    profile.baseUrl ||
+    process.env.OPENAI_BASE_URL ||
+    'https://api.openai.com/v1'
+  ).replace(/\/+$/, '');
+
+  // The environment's key belongs to the environment's endpoint, so it may
+  // only stand in when the profile does not define an endpoint of its own.
+  const mayUseEnvKey = !profile.baseUrl || isLocalUrl(baseUrl);
+
+  return {
+    provider: 'openai',
+    model,
+    baseUrl,
+    apiKey: profile.apiKey || (mayUseEnvKey ? process.env.OPENAI_API_KEY : undefined),
+  };
+}
+
+function selectProfile(
+  override: AgentModelConfig | undefined,
+  settings: AppSettings
+): ModelProfile | undefined {
+  if (override?.profileId) return findProfile(settings, override.profileId);
+
+  // A legacy per-agent endpoint is an explicit choice: keep resolving it from
+  // the environment instead of silently redirecting it to a profile.
+  if (override?.baseUrl?.trim()) return undefined;
+
+  if (override?.provider) {
+    // An older session only knows the provider, so reuse a profile for it.
+    const preferred = findProfile(settings, settings.defaultProfileId);
+    if (preferred && preferred.provider === override.provider) return preferred;
+    return settings.profiles.find((profile) => profile.provider === override.provider);
+  }
+
+  return findProfile(settings, settings.defaultProfileId);
+}
+
+export function resolveProvider(override?: AgentModelConfig): ResolvedProvider {
+  const settings = getSettings();
+  const profile = selectProfile(override, settings);
+
+  if (profile) {
+    const resolved = resolveProfileProvider(profile, override?.model);
+    const legacyBaseUrl = override?.baseUrl?.trim().replace(/\/+$/, '');
+
+    // An old session may still carry its own endpoint. Never send the profile
+    // key to an endpoint the profile was not configured with.
+    if (legacyBaseUrl && legacyBaseUrl !== (resolved.baseUrl || '')) {
+      return {
+        ...resolved,
+        baseUrl: legacyBaseUrl,
+        apiKey: isLocalUrl(legacyBaseUrl) ? resolved.apiKey : undefined,
+      };
+    }
+
+    return resolved;
+  }
+
   const envDefault = (process.env.LLM_DEFAULT_PROVIDER || '').toLowerCase() as LLMProvider;
   let provider: LLMProvider = override?.provider || envDefault || 'openai';
 
@@ -233,24 +412,65 @@ export function resolveProvider(override?: AgentModelConfig): {
   };
 }
 
-export function getProviderStatus(): ProviderStatus {
+export function getProviderStatus(locale: Locale = 'en'): ProviderStatus {
+  const settings = getSettings();
   const openaiBase = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const openaiConfigured = Boolean(process.env.OPENAI_API_KEY) || isLocalUrl(openaiBase);
   const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
   const anthropicConfigured = Boolean(process.env.ANTHROPIC_API_KEY);
 
   const defaultProvider = resolveProvider().provider;
-  const searchBackend = process.env.TAVILY_API_KEY
-    ? 'tavily'
-    : process.env.SERPER_API_KEY
-      ? 'serper'
-      : 'duckduckgo';
+  const search = resolveSearchConfig();
+  const searchBackend = search.backend ?? 'duckduckgo';
 
-  const aux = getAuxModelStatus();
+  const profiles = settings.profiles.map((profile) => {
+    const resolved = resolveProfileProvider(profile);
+    return {
+      id: profile.id,
+      name: profile.name,
+      provider: profile.provider,
+      defaultModel: profile.defaultModel,
+      baseUrl: profile.baseUrl,
+      configured:
+        Boolean(resolved.apiKey) ||
+        (resolved.provider === 'openai' && isLocalUrl(resolved.baseUrl || '')),
+    };
+  });
+
+  const aux = getAuxModelStatus(locale);
   const warnings = [...aux.warnings];
   if (searchBackend === 'duckduckgo') {
     warnings.push(
-      'No TAVILY_API_KEY or SERPER_API_KEY configured: web research falls back to zero-key DuckDuckGo/Wikipedia scraping, which is less reliable.'
+      translate(
+        locale,
+        'No search API key is configured: web research falls back to zero-key DuckDuckGo/Wikipedia scraping, which is less reliable. Add a Tavily or Serper key in Settings, or set TAVILY_API_KEY / SERPER_API_KEY.'
+      )
+    );
+  } else if (!search.apiKey) {
+    warnings.push(
+      translate(
+        locale,
+        'A {backend} search backend is selected but no API key is configured, so research falls back to DuckDuckGo.',
+        { backend: search.backend || searchBackend }
+      )
+    );
+  }
+
+  if (profiles.length === 0 && !openaiConfigured && !geminiConfigured && !anthropicConfigured) {
+    warnings.push(
+      translate(
+        locale,
+        'No model is configured: add a model profile in Settings, or set OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY in .env.local.'
+      )
+    );
+  }
+  if (settings.defaultProfileId && !findProfile(settings, settings.defaultProfileId)) {
+    warnings.push(
+      translate(
+        locale,
+        'The default model profile "{id}" no longer exists, so calls fall back to the environment configuration.',
+        { id: settings.defaultProfileId }
+      )
     );
   }
 
@@ -278,6 +498,10 @@ export function getProviderStatus(): ProviderStatus {
         defaultModel: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514',
       },
     },
+    profiles,
+    defaultProfileId: settings.defaultProfileId,
+    auxProfileId: settings.auxProfileId,
+    auxModel: settings.auxModel,
     searchBackend,
   };
 }
@@ -286,9 +510,13 @@ async function callOpenAICompatible(
   resolved: ReturnType<typeof resolveProvider>,
   options: LLMCallOptions
 ): Promise<string> {
+  const locale = options.locale;
   if (!resolved.apiKey && !isLocalUrl(resolved.baseUrl || '')) {
     throw new Error(
-      'No API key is available for this endpoint. Set OPENAI_API_KEY in .env.local, or point OPENAI_BASE_URL at a local Ollama/vLLM server. A custom per-agent or aux base URL only works for local endpoints, because the server never forwards your key to a third-party host.'
+      translate(
+        locale ?? 'en',
+        'No API key is available for this endpoint. Set OPENAI_API_KEY in .env.local, or point OPENAI_BASE_URL at a local Ollama/vLLM server. A custom per-agent or aux base URL only works for local endpoints, because the server never forwards your key to a third-party host.'
+      )
     );
   }
 
@@ -322,7 +550,12 @@ async function callOpenAICompatible(
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`OpenAI-compatible API error (${res.status}): ${errText.slice(0, 300)}`);
+    throw new Error(
+      translate(locale ?? 'en', 'OpenAI-compatible API error ({status}): {detail}', {
+        status: res.status,
+        detail: errText.slice(0, 300),
+      })
+    );
   }
 
   if (!stream || !res.body) {
@@ -368,8 +601,9 @@ async function callGemini(
   resolved: ReturnType<typeof resolveProvider>,
   options: LLMCallOptions
 ): Promise<string> {
+  const locale = options.locale;
   if (!resolved.apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in .env.local.');
+    throw new Error(translate(locale ?? 'en', 'GEMINI_API_KEY is not configured in .env.local.'));
   }
 
   const systemParts = options.messages
@@ -414,7 +648,12 @@ async function callGemini(
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
+    throw new Error(
+      translate(locale ?? 'en', 'Gemini API error ({status}): {detail}', {
+        status: res.status,
+        detail: errText.slice(0, 300),
+      })
+    );
   }
 
   if (!options.onDelta || !res.body) {
@@ -465,8 +704,11 @@ async function callAnthropic(
   resolved: ReturnType<typeof resolveProvider>,
   options: LLMCallOptions
 ): Promise<string> {
+  const locale = options.locale;
   if (!resolved.apiKey) {
-    throw new Error('ANTHROPIC_API_KEY is not configured in .env.local.');
+    throw new Error(
+      translate(locale ?? 'en', 'ANTHROPIC_API_KEY is not configured in .env.local.')
+    );
   }
 
   const systemText = options.messages
@@ -502,7 +744,12 @@ async function callAnthropic(
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 300)}`);
+    throw new Error(
+      translate(locale ?? 'en', 'Anthropic API error ({status}): {detail}', {
+        status: res.status,
+        detail: errText.slice(0, 300),
+      })
+    );
   }
 
   if (!stream || !res.body) {
@@ -549,9 +796,12 @@ async function callAnthropic(
   return full;
 }
 
-export async function generateText(options: LLMCallOptions): Promise<string> {
-  const resolved = resolveProvider(options.modelConfig);
-  const { signal, dispose } = withTimeout(options.signal);
+/** Runs a call against an already resolved endpoint, key and model. */
+export async function callResolved(
+  resolved: ResolvedProvider,
+  options: LLMCallOptions
+): Promise<string> {
+  const { signal, dispose } = withTimeout(options.signal, options.locale);
 
   try {
     const callOptions: LLMCallOptions = { ...options, signal };
@@ -568,7 +818,96 @@ export async function generateText(options: LLMCallOptions): Promise<string> {
   }
 }
 
+export async function generateText(options: LLMCallOptions): Promise<string> {
+  return callResolved(resolveProvider(options.modelConfig), options);
+}
+
 export async function generateJson<T>(options: LLMCallOptions): Promise<T> {
   const raw = await generateText({ ...options, jsonMode: true, onDelta: undefined });
   return extractJson<T>(raw);
+}
+
+/** Minimal round-trip that verifies an endpoint, key and model actually work. */
+export async function testProvider(
+  resolved: ResolvedProvider,
+  locale: Locale = 'en'
+): Promise<string> {
+  return callResolved(resolved, {
+    messages: [{ role: 'user', content: 'Reply with the single word: OK' }],
+    temperature: 0,
+    maxTokens: 16,
+    locale,
+  });
+}
+
+/** Lists the models an endpoint offers, so the UI does not rely on typed names. */
+export async function listModels(
+  resolved: ResolvedProvider,
+  locale: Locale = 'en'
+): Promise<string[]> {
+  if (resolved.provider === 'gemini') {
+    const res = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+      {
+        headers: { 'x-goog-api-key': resolved.apiKey || '' },
+        signal: AbortSignal.timeout(15_000),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(
+        translate(locale, 'Gemini API error ({status}): {detail}', {
+          status: res.status,
+          detail: (await res.text()).slice(0, 200),
+        })
+      );
+    }
+    const data = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    return (data.models || [])
+      .filter(
+        (model) =>
+          !model.supportedGenerationMethods ||
+          model.supportedGenerationMethods.includes('generateContent')
+      )
+      .map((model) => (model.name || '').replace(/^models\//, ''))
+      .filter(Boolean);
+  }
+
+  if (resolved.provider === 'anthropic') {
+    const res = await fetch('https://api.anthropic.com/v1/models?limit=100', {
+      headers: {
+        'x-api-key': resolved.apiKey || '',
+        'anthropic-version': '2023-06-01',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      throw new Error(
+        translate(locale, 'Anthropic API error ({status}): {detail}', {
+          status: res.status,
+          detail: (await res.text()).slice(0, 200),
+        })
+      );
+    }
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    return (data.data || []).map((model) => model.id || '').filter(Boolean);
+  }
+
+  const headers: Record<string, string> = {};
+  if (resolved.apiKey) headers.Authorization = `Bearer ${resolved.apiKey}`;
+  const res = await fetch(`${resolved.baseUrl}/models`, {
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(
+      translate(locale, 'Endpoint error ({status}): {detail}', {
+        status: res.status,
+        detail: (await res.text()).slice(0, 200),
+      })
+    );
+  }
+  const data = (await res.json()) as { data?: Array<{ id?: string }> };
+  return (data.data || []).map((model) => model.id || '').filter(Boolean);
 }

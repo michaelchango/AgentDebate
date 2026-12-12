@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toSafeExternalUrl } from '../client';
 import { extractJson } from '../json-extract';
 import { sessionToMarkdown } from '../markdown-export';
@@ -13,7 +13,14 @@ import {
   extractMentions,
   parseAgentStreamOutput,
 } from '../orchestrator';
-import { getAuxModelStatus, getProviderStatus } from '../llm';
+import { getAuxModelStatus, getProviderStatus, resolveProvider } from '../llm';
+import {
+  getSettings,
+  resolveSearchConfig,
+  saveSettings,
+  SettingsInputSchema,
+  toPublicSettings,
+} from '../settings';
 import { parseDuckDuckGoHtml, resolvePublicAddresses, validatePublicUrl } from '../research';
 import { deleteDebate, getDebate, listDebates, saveDebate, updateDebate } from '../storage';
 import type { ChatMessage, DebateSession } from '../types';
@@ -301,10 +308,19 @@ describe('research helpers', () => {
 });
 
 describe('provider and aux model configuration', () => {
+  beforeEach(() => {
+    // Never pick up a developer's real settings file.
+    process.env.AGENT_DEBATE_SETTINGS_FILE = path.join(
+      os.tmpdir(),
+      'agent-debate-no-such-settings.json'
+    );
+  });
+
   afterEach(() => {
     delete process.env.LLM_AUX_PROVIDER;
     delete process.env.LLM_AUX_MODEL;
     delete process.env.LLM_AUX_BASE_URL;
+    delete process.env.AGENT_DEBATE_SETTINGS_FILE;
   });
 
   it('reports an aux model that has no provider instead of failing silently', () => {
@@ -332,6 +348,136 @@ describe('provider and aux model configuration', () => {
   it('surfaces the zero-key search limitation through the provider status', () => {
     const status = getProviderStatus();
     expect(status.warnings.join(' ')).toMatch(/TAVILY_API_KEY|SERPER_API_KEY/);
+  });
+});
+
+describe('model settings', () => {
+  let tmpDir: string;
+
+  const baseProfile = {
+    id: 'p1',
+    name: 'OpenAI',
+    provider: 'openai' as const,
+    defaultModel: 'gpt-4o-mini',
+  };
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-debate-settings-'));
+    tempDirs.push(tmpDir);
+    process.env.AGENT_DEBATE_SETTINGS_FILE = path.join(tmpDir, 'settings.json');
+  });
+
+  afterEach(() => {
+    delete process.env.AGENT_DEBATE_SETTINGS_FILE;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.TAVILY_API_KEY;
+  });
+
+  it('stores a profile, masks its key, and keeps the key when it is not re-entered', async () => {
+    await saveSettings({
+      profiles: [{ ...baseProfile, apiKey: 'sk-secret-value' }],
+      defaultProfileId: 'p1',
+      search: { provider: 'auto' },
+    });
+
+    const view = toPublicSettings(getSettings());
+    expect(view.profiles[0].hasKey).toBe(true);
+    expect(JSON.stringify(view)).not.toContain('sk-secret-value');
+
+    await saveSettings({
+      profiles: [{ ...baseProfile, name: 'Renamed' }],
+      defaultProfileId: 'p1',
+      search: { provider: 'auto' },
+    });
+
+    const reloaded = getSettings();
+    expect(reloaded.profiles[0].name).toBe('Renamed');
+    expect(reloaded.profiles[0].apiKey).toBe('sk-secret-value');
+  });
+
+  it('clears a stored key on request', async () => {
+    await saveSettings({
+      profiles: [{ ...baseProfile, apiKey: 'sk-secret-value' }],
+      search: { provider: 'auto' },
+    });
+    await saveSettings({
+      profiles: [{ ...baseProfile, clearKey: true }],
+      search: { provider: 'auto' },
+    });
+
+    expect(getSettings().profiles[0].apiKey).toBeUndefined();
+  });
+
+  it('resolves a profile reference to its endpoint, model and key', async () => {
+    await saveSettings({
+      profiles: [
+        {
+          ...baseProfile,
+          baseUrl: 'https://api.deepseek.com/v1',
+          defaultModel: 'deepseek-chat',
+          apiKey: 'sk-deepseek',
+        },
+      ],
+      defaultProfileId: 'p1',
+      search: { provider: 'auto' },
+    });
+
+    const resolved = resolveProvider({ profileId: 'p1' });
+    expect(resolved.baseUrl).toBe('https://api.deepseek.com/v1');
+    expect(resolved.model).toBe('deepseek-chat');
+    expect(resolved.apiKey).toBe('sk-deepseek');
+
+    // The default profile answers an agent that does not name one.
+    expect(resolveProvider().apiKey).toBe('sk-deepseek');
+  });
+
+  it('never falls back to the server key for a remote profile endpoint', async () => {
+    process.env.OPENAI_API_KEY = 'sk-server-key';
+    await saveSettings({
+      profiles: [{ ...baseProfile, baseUrl: 'https://api.deepseek.com/v1' }],
+      defaultProfileId: 'p1',
+      search: { provider: 'auto' },
+    });
+
+    expect(resolveProvider({ profileId: 'p1' }).apiKey).toBeUndefined();
+  });
+
+  it('keeps a legacy per-agent endpoint away from the profile key', async () => {
+    await saveSettings({
+      profiles: [{ ...baseProfile, apiKey: 'sk-profile' }],
+      defaultProfileId: 'p1',
+      search: { provider: 'auto' },
+    });
+
+    const resolved = resolveProvider({ baseUrl: 'https://third-party.example/v1', model: 'x' });
+    expect(resolved.apiKey).toBeUndefined();
+    expect(resolved.baseUrl).toBe('https://third-party.example/v1');
+  });
+
+  it('prefers the configured search backend over the environment', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-env';
+    await saveSettings({ profiles: [], search: { provider: 'serper', apiKey: 'serper-key' } });
+    expect(resolveSearchConfig()).toEqual({ backend: 'serper', apiKey: 'serper-key' });
+
+    await saveSettings({ profiles: [], search: { provider: 'duckduckgo' } });
+    expect(resolveSearchConfig()).toEqual({ backend: null });
+  });
+
+  it('rejects a payload that points at an unknown profile or misuses a base URL', () => {
+    expect(
+      SettingsInputSchema.safeParse({
+        profiles: [{ ...baseProfile }],
+        defaultProfileId: 'missing',
+        search: { provider: 'auto' },
+      }).success
+    ).toBe(false);
+
+    expect(
+      SettingsInputSchema.safeParse({
+        profiles: [{ ...baseProfile, provider: 'gemini', baseUrl: 'https://example.com/v1' }],
+        search: { provider: 'auto' },
+      }).success
+    ).toBe(false);
   });
 });
 

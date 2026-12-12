@@ -18,6 +18,7 @@ import { sessionToMarkdown } from '@/lib/markdown-export';
 import { toSafeExternalUrl } from '@/lib/client';
 import { computeStanceSpread, getLatestStanceMap } from '@/lib/stance';
 import type { DebateSession } from '@/lib/types';
+import { useI18n } from './I18nProvider';
 import { StanceChart } from './StanceChart';
 
 export type DashboardTab = 'views' | 'research' | 'outcome';
@@ -37,6 +38,7 @@ export function DashboardPanel({
   isConcluding,
   onConclude,
 }: DashboardPanelProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   // Shared with the orchestrator so the dashboard can never disagree with
@@ -84,7 +86,7 @@ export function DashboardPanel({
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            Live Views
+            {t('Live Views')}
           </button>
           <button
             type="button"
@@ -96,7 +98,7 @@ export function DashboardPanel({
             }`}
           >
             <Search className="h-3.5 w-3.5" />
-            Research
+            {t('Research')}
             <span className="rounded-full bg-slate-100 px-1.5 py-0.2 text-[10px] text-slate-600">
               {session.researchLog.length}
             </span>
@@ -111,7 +113,7 @@ export function DashboardPanel({
             }`}
           >
             <FileCheck2 className="h-3.5 w-3.5" />
-            Outcome
+            {t('Outcome')}
             {session.outcome && (
               <span className="h-1.5 w-1.5 rounded-full bg-[#07C160]" />
             )}
@@ -126,11 +128,15 @@ export function DashboardPanel({
             {/* Convergence Meter */}
             <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs">
               <div>
-                <div className="text-[11px] font-medium text-slate-500">Stance Spread</div>
+                <div className="text-[11px] font-medium text-slate-500">
+                  {t('Stance Spread')}
+                </div>
                 <div className="text-sm font-semibold text-slate-900">
-                  {spread} pts{' '}
+                  {t('{count} pts', { count: spread })}{' '}
                   <span className="text-xs font-normal text-slate-500">
-                    (consensus target ≤ {session.scenario.consensusThreshold})
+                    {t('(consensus target ≤ {threshold})', {
+                      threshold: session.scenario.consensusThreshold,
+                    })}
                   </span>
                 </div>
               </div>
@@ -141,7 +147,7 @@ export function DashboardPanel({
                     : 'bg-amber-100 text-amber-800'
                 }`}
               >
-                {spread <= session.scenario.consensusThreshold ? 'Converged' : 'Divergent'}
+                {spread <= session.scenario.consensusThreshold ? t('Converged') : t('Divergent')}
               </span>
             </div>
 
@@ -155,7 +161,7 @@ export function DashboardPanel({
             {/* Per-Agent Stance Cards */}
             <div className="space-y-2.5">
               <div className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                Agent Positions
+                {t('Agent Positions')}
               </div>
               {session.agents.map((agent) => {
                 const st = latestStances[agent.id];
@@ -235,8 +241,9 @@ export function DashboardPanel({
           <div className="space-y-3">
             {session.researchLog.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
-                No external research triggered yet. Agents automatically run web searches or read
-                URLs when they need external facts during the debate.
+                {t(
+                  'No external research triggered yet. Agents automatically run web searches or read URLs when they need external facts during the debate.'
+                )}
               </div>
             ) : (
               [...session.researchLog].reverse().map((ev) => (
@@ -250,7 +257,10 @@ export function DashboardPanel({
                       {ev.agentName}
                     </span>
                     <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700">
-                      Turn {ev.turn} · {ev.tool === 'fetch_url' ? 'URL Reader' : 'Web Search'}
+                      {t('Turn {turn} · {tool}', {
+                        turn: ev.turn,
+                        tool: t(ev.tool === 'fetch_url' ? 'URL Reader' : 'Web Search'),
+                      })}
                     </span>
                   </div>
                   <div className="mt-1 rounded bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600">
@@ -258,7 +268,7 @@ export function DashboardPanel({
                   </div>
                   <div className="mt-2 space-y-2">
                     {ev.results.length === 0 ? (
-                      <p className="text-[11px] text-slate-400">No results returned.</p>
+                      <p className="text-[11px] text-slate-400">{t('No results returned.')}</p>
                     ) : (
                       ev.results.map((r, idx) => {
                         const href = toSafeExternalUrl(r.url);
@@ -307,11 +317,12 @@ export function DashboardPanel({
               <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center">
                 <Sparkles className="mx-auto h-6 w-6 text-indigo-500" />
                 <h3 className="mt-2 text-sm font-semibold text-slate-800">
-                  Outcome Not Generated Yet
+                  {t('Outcome Not Generated Yet')}
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Run the debate to completion or click below to synthesize a consensus or
-                  conflict summary now.
+                  {t(
+                    'Run the debate to completion or click below to synthesize a consensus or conflict summary now.'
+                  )}
                 </p>
                 <button
                   type="button"
@@ -320,7 +331,7 @@ export function DashboardPanel({
                   className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
                 >
                   {isConcluding && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Generate Outcome Now
+                  {t('Generate Outcome Now')}
                 </button>
               </div>
             ) : (
@@ -337,7 +348,7 @@ export function DashboardPanel({
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    {copied ? 'Copied' : 'Copy MD'}
+                    {copied ? t('Copied') : t('Copy MD')}
                   </button>
                   <button
                     type="button"
@@ -345,7 +356,7 @@ export function DashboardPanel({
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Export .md
+                    {t('Export .md')}
                   </button>
                 </div>
 
@@ -369,8 +380,8 @@ export function DashboardPanel({
                       }`}
                     >
                       {session.outcome.reachedConsensus
-                        ? 'Unified Consensus Reached'
-                        : 'No Full Consensus · Structured Conflict Summary'}
+                        ? t('Unified Consensus Reached')
+                        : t('No Full Consensus · Structured Conflict Summary')}
                     </span>
                   </div>
                   <h3 className="mt-1.5 text-sm font-bold text-slate-900">
@@ -390,7 +401,7 @@ export function DashboardPanel({
                 {session.outcome.agreements.length > 0 && (
                   <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
                     <h4 className="text-xs font-semibold tracking-wide text-slate-700 uppercase">
-                      Shared Agreements
+                      {t('Shared Agreements')}
                     </h4>
                     <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
                       {session.outcome.agreements.map((item, i) => (
@@ -407,7 +418,7 @@ export function DashboardPanel({
                 {session.outcome.conflicts.length > 0 && (
                   <div className="space-y-2.5">
                     <h4 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                      Core Conflicts & Arguments
+                      {t('Core Conflicts & Arguments')}
                     </h4>
                     {session.outcome.conflicts.map((conflict, idx) => (
                       <div
@@ -427,7 +438,7 @@ export function DashboardPanel({
                               <div className="mt-0.5 text-slate-700">{pos.stance}</div>
                               {pos.evidence && (
                                 <div className="mt-1 text-[11px] text-slate-500">
-                                  Evidence: {pos.evidence}
+                                  {t('Evidence: {text}', { text: pos.evidence })}
                                 </div>
                               )}
                             </div>
@@ -442,7 +453,7 @@ export function DashboardPanel({
                 {session.outcome.keyEvidence.length > 0 && (
                   <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
                     <h4 className="text-xs font-semibold tracking-wide text-slate-700 uppercase">
-                      Cited Evidence
+                      {t('Cited Evidence')}
                     </h4>
                     <ul className="mt-2 space-y-1.5 text-xs">
                       {session.outcome.keyEvidence.map((ev, i) => {
@@ -473,7 +484,7 @@ export function DashboardPanel({
                 {session.outcome.nextSteps.length > 0 && (
                   <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
                     <h4 className="text-xs font-semibold tracking-wide text-slate-700 uppercase">
-                      Recommended Next Steps
+                      {t('Recommended Next Steps')}
                     </h4>
                     <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
                       {session.outcome.nextSteps.map((step, i) => (

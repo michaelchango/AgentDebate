@@ -1,3 +1,5 @@
+import { getStoredLocale, LOCALE_HEADER } from './i18n';
+
 const TOKEN_STORAGE_KEY = 'agent-debate-access-token';
 
 /**
@@ -35,6 +37,8 @@ export function apiFetch(input: string, init: RequestInit = {}): Promise<Respons
   if (token) {
     headers.set('x-agent-debate-token', token);
   }
+  // 服务端据此生成对应语言的提示与错误信息。
+  headers.set(LOCALE_HEADER, getStoredLocale());
   return fetch(input, {
     ...init,
     headers,

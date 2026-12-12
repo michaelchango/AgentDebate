@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isAuthorized, unauthorizedResponse } from '@/lib/auth';
+import { getRequestLocale, translate } from '@/lib/i18n';
 import { generateJson } from '@/lib/llm';
 import { AGENT_COLORS } from '@/lib/templates';
 import type { AgentConfig } from '@/lib/types';
@@ -15,6 +16,7 @@ const SuggestSchema = z.object({
 
 export async function POST(req: Request) {
   if (!isAuthorized(req)) return unauthorizedResponse();
+  const locale = getRequestLocale(req);
   try {
     const body = SuggestSchema.parse(await req.json());
     const hasCjk = /[\u4e00-\u9fff]/.test(body.topic + body.goal);
@@ -34,6 +36,7 @@ export async function POST(req: Request) {
         initialThesis: string;
       }>;
     }>({
+      locale,
       temperature: 0.7,
       maxTokens: 1200,
       messages: [
@@ -80,7 +83,7 @@ Create 3 or 4 agents with genuinely contrasting perspectives (e.g., advocate, sk
     });
   } catch (err) {
     return NextResponse.json(
-      { error: (err as Error).message || 'Failed to suggest agents' },
+      { error: (err as Error).message || translate(locale, 'Failed to suggest agents') },
       { status: 400 }
     );
   }

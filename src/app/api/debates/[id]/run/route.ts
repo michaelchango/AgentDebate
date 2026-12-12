@@ -1,4 +1,5 @@
 import { isAuthorized, unauthorizedResponse } from '@/lib/auth';
+import { getRequestLocale, translate } from '@/lib/i18n';
 import {
   isDebateRunning,
   markRunClientDisconnected,
@@ -17,13 +18,17 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   if (!isAuthorized(req)) return unauthorizedResponse();
+  const locale = getRequestLocale(req);
   const { id } = await context.params;
   const existing = await getDebate(id);
   if (!existing) {
-    return new Response(JSON.stringify({ error: 'Debate session not found' }), {
-      status: 404,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({ error: translate(locale, 'Debate session not found') }),
+      {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
   }
 
   const encoder = new TextEncoder();
@@ -128,9 +133,12 @@ export async function POST(
         }
       }
 
-      runDebateLoop(id, send)
+      runDebateLoop(id, send, locale)
         .catch((err) => {
-          send({ type: 'error', message: (err as Error).message || 'Stream failed' });
+          send({
+            type: 'error',
+            message: (err as Error).message || translate(locale, 'Stream failed'),
+          });
         })
         .finally(finish);
     },

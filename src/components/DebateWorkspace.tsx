@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Sparkles,
   KeyRound,
+  Settings,
 } from 'lucide-react';
 import { apiFetch, getStoredToken, setStoredToken } from '@/lib/client';
 import type { ProviderStatus } from '@/lib/llm';
@@ -22,6 +23,7 @@ import type {
   SSEEvent,
 } from '@/lib/types';
 import { DashboardPanel, type DashboardTab } from './DashboardPanel';
+import { useI18n } from './I18nProvider';
 import { ScenarioModal } from './ScenarioModal';
 import { WeChatPanel } from './WeChatPanel';
 
@@ -30,6 +32,7 @@ interface HealthStatus extends ProviderStatus {
 }
 
 export function DebateWorkspace() {
+  const { t } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobilePane, setMobilePane] = useState<'chat' | 'dashboard'>('chat');
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>('views');
@@ -71,7 +74,7 @@ export function DebateWorkspace() {
       const res = await apiFetch('/api/debates');
       if (res.status === 401) {
         setAuthPassed(false);
-        setAuthError('Access token required.');
+        setAuthError(t('Access token required.'));
         return [];
       }
       const data = await res.json();
@@ -83,7 +86,7 @@ export function DebateWorkspace() {
       // ignore
     }
     return [];
-  }, []);
+  }, [t]);
 
   const loadSession = useCallback(async (id: string, autoAttach = true) => {
     setErrorBanner(null);
@@ -115,7 +118,7 @@ export function DebateWorkspace() {
 
       if (needsToken && !getStoredToken()) {
         setAuthPassed(false);
-        setAuthError('Enter the access token to continue.');
+        setAuthError(t('Enter the access token to continue.'));
         return;
       }
 
@@ -123,7 +126,7 @@ export function DebateWorkspace() {
         const probe = await apiFetch('/api/debates');
         if (probe.status === 401) {
           setAuthPassed(false);
-          setAuthError('That access token was rejected.');
+          setAuthError(t('That access token was rejected.'));
           setStoredToken('');
           return;
         }
@@ -139,7 +142,7 @@ export function DebateWorkspace() {
     } finally {
       setLoadingList(false);
     }
-  }, [refreshList, loadSession]);
+  }, [refreshList, loadSession, t]);
 
   useEffect(() => {
     void bootstrap();
@@ -154,7 +157,7 @@ export function DebateWorkspace() {
       const probe = await apiFetch('/api/debates');
       if (!probe.ok) {
         setAuthPassed(false);
-        setAuthError('That access token was rejected.');
+        setAuthError(t('That access token was rejected.'));
         setStoredToken('');
         return;
       }
@@ -184,7 +187,7 @@ export function DebateWorkspace() {
       setDashboardTab('views');
       await refreshList();
     } else {
-      setErrorBanner(data.error || 'Failed to create starter debate');
+      setErrorBanner(data.error || t('Failed to create starter debate'));
     }
   };
 
@@ -193,7 +196,7 @@ export function DebateWorkspace() {
     const res = await apiFetch(`/api/debates/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      setErrorBanner(data.error || 'Could not delete debate');
+      setErrorBanner(data.error || t('Could not delete debate'));
       return;
     }
     const list = await refreshList();
@@ -223,7 +226,7 @@ export function DebateWorkspace() {
     if (sseAbortRef.current) return;
     setErrorBanner(null);
     setIsRunning(true);
-    setActivityText('Connecting to debate engine...');
+    setActivityText(t('Connecting to debate engine...'));
     setStreamingDraft(null);
 
     const abortController = new AbortController();
@@ -238,7 +241,9 @@ export function DebateWorkspace() {
 
       if (!res.ok || !res.body) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Failed to start debate (${res.status})`);
+        throw new Error(
+          errData.error || t('Failed to start debate ({status})', { status: res.status })
+        );
       }
 
       const reader = res.body.getReader();
@@ -273,9 +278,14 @@ export function DebateWorkspace() {
             setStreamingDraft(null);
             setActivityText(event.note);
           } else if (event.type === 'agent_thinking') {
-            setActivityText(`${event.agentName} is evaluating arguments...`);
+            setActivityText(t('{name} is evaluating arguments...', { name: event.agentName }));
           } else if (event.type === 'research_started') {
-            setActivityText(`${event.agentName} is researching: ${event.queryOrUrl}`);
+            setActivityText(
+              t('{name} is researching: {query}', {
+                name: event.agentName,
+                query: event.queryOrUrl,
+              })
+            );
           } else if (event.type === 'research_completed') {
             setActiveSession((prev) => {
               if (!prev) return prev;
@@ -355,7 +365,7 @@ export function DebateWorkspace() {
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         hadError = true;
-        setErrorBanner((err as Error).message || 'Stream interrupted');
+        setErrorBanner((err as Error).message || t('Stream interrupted'));
       }
     } finally {
       // A session switch released the ref before aborting, so this stream was
@@ -417,14 +427,14 @@ export function DebateWorkspace() {
     }
     setIsRunning(false);
     setIsConcluding(true);
-    setActivityText('Synthesizing final consensus & conflict report...');
+    setActivityText(t('Synthesizing final consensus & conflict report...'));
 
     try {
       const res = await apiFetch(`/api/debates/${encodeURIComponent(activeSession.id)}/conclude`, {
         method: 'POST',
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to conclude debate');
+      if (!res.ok) throw new Error(data.error || t('Failed to conclude debate'));
       if (data.session) {
         setActiveSession(data.session);
         setDashboardTab('outcome');
@@ -449,7 +459,7 @@ export function DebateWorkspace() {
     });
     const data = await res.json();
     if (!res.ok) {
-      setErrorBanner(data.error || 'Failed to send message');
+      setErrorBanner(data.error || t('Failed to send message'));
       return;
     }
     if (data.message) {
@@ -470,7 +480,12 @@ export function DebateWorkspace() {
     health &&
     (health.providers.openai.configured ||
       health.providers.gemini.configured ||
-      health.providers.anthropic.configured);
+      health.providers.anthropic.configured ||
+      health.profiles.some((profile) => profile.configured));
+
+  const defaultProfile = health?.profiles.find(
+    (profile) => profile.id === health.defaultProfileId
+  );
 
   if (authRequired && !authPassed) {
     return (
@@ -483,17 +498,18 @@ export function DebateWorkspace() {
             <KeyRound className="h-5 w-5" />
           </div>
           <h2 className="mt-3 text-center text-base font-bold text-slate-900">
-            Access token required
+            {t('Access token required')}
           </h2>
           <p className="mt-1 text-center text-xs leading-relaxed text-slate-500">
-            This instance requires the AGENT_DEBATE_ACCESS_TOKEN value before it can serve any
-            debate data.
+            {t(
+              'This instance requires the AGENT_DEBATE_ACCESS_TOKEN value before it can serve any debate data.'
+            )}
           </p>
           <input
             type="password"
             value={tokenInput}
             onChange={(e) => setTokenInput(e.target.value)}
-            placeholder="Access token"
+            placeholder={t('Access token')}
             autoFocus
             className="mt-4 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
           />
@@ -507,7 +523,7 @@ export function DebateWorkspace() {
             disabled={checkingAuth || !tokenInput.trim()}
             className="mt-3 w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
           >
-            {checkingAuth ? 'Checking…' : 'Unlock'}
+            {checkingAuth ? t('Checking…') : t('Unlock')}
           </button>
         </form>
       </div>
@@ -519,61 +535,99 @@ export function DebateWorkspace() {
       {/* Left Sidebar: Sessions & Config */}
       <aside
         className={`${
-          sidebarOpen ? 'w-72' : 'w-0 overflow-hidden border-r-0'
+          sidebarOpen ? 'w-72' : 'w-0 overflow-hidden border-r-0 lg:w-12 lg:border-r'
         } flex shrink-0 flex-col border-r border-slate-200 bg-white transition-all duration-200`}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#07C160] text-white shadow-2xs">
-              <MessageSquareText className="h-4 w-4" />
+        <div
+          className={`flex items-center border-b border-slate-200 py-3 ${
+            sidebarOpen ? 'justify-between px-3.5' : 'flex-col gap-2 px-0'
+          }`}
+        >
+          {sidebarOpen && (
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#07C160] text-white shadow-2xs">
+                <MessageSquareText className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-sm font-bold tracking-tight text-slate-900">AgentDebate</div>
+                <div className="text-[10px] text-slate-400">
+                  {t('Lightweight Multi-Agent Chat')}
+                </div>
+              </div>
             </div>
-            <div>
-              <div className="text-sm font-bold tracking-tight text-slate-900">AgentDebate</div>
-              <div className="text-[10px] text-slate-400">Lightweight Multi-Agent Chat</div>
-            </div>
+          )}
+          <div className={`flex items-center ${sidebarOpen ? 'gap-1' : 'flex-col gap-2'}`}>
+            <a
+              href="/settings"
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              title={t('Model settings')}
+            >
+              <Settings className="h-4 w-4" />
+            </a>
+            {sidebarOpen ? (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                title={t('Collapse sidebar')}
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                title={t('Expand sidebar')}
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            title="Collapse sidebar"
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
         </div>
 
-        <div className="p-3">
+        <div className={sidebarOpen ? 'p-3' : 'px-1.5 py-3'}>
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#07C160] px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#06ad56]"
+            className={`flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#07C160] text-xs font-semibold text-white shadow-xs transition hover:bg-[#06ad56] ${
+              sidebarOpen ? 'px-3 py-2' : 'p-2'
+            }`}
+            title={sidebarOpen ? undefined : t('New Debate Scenario')}
           >
             <Plus className="h-4 w-4" />
-            New Debate Scenario
+            {sidebarOpen && t('New Debate Scenario')}
           </button>
         </div>
 
         {/* Provider / Search Status */}
-        {health && (
+        {health && sidebarOpen && (
           <div className="mx-3 mb-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px]">
             <div className="flex items-center justify-between text-slate-600">
               <span className="inline-flex items-center gap-1 font-medium">
                 <Cpu className="h-3 w-3 text-slate-400" />
-                {health.defaultProvider} · {health.providers[health.defaultProvider].defaultModel}
+                {defaultProfile
+                  ? `${defaultProfile.name} · ${defaultProfile.defaultModel}`
+                  : `${health.defaultProvider} · ${health.providers[health.defaultProvider].defaultModel}`}
               </span>
               <span
                 className={`h-2 w-2 rounded-full ${
                   anyProviderConfigured ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
-                title={anyProviderConfigured ? 'API Key Detected' : 'No API Key in .env.local'}
+                title={
+                  anyProviderConfigured ? t('A model is configured') : t('No model configured')
+                }
               />
             </div>
             <div className="mt-0.5 text-[10px] text-slate-400">
-              Search: {health.searchBackend} · Storage: local JSON
+              {t('Search: {backend} · Storage: local JSON', { backend: health.searchBackend })}
             </div>
             {health.aux.configured && (
               <div className="mt-0.5 text-[10px] text-slate-400">
-                Aux model: {health.aux.provider || health.defaultProvider} · {health.aux.model}
+                {t('Aux model: {provider} · {model}', {
+                  provider: health.aux.provider || health.defaultProvider,
+                  model: health.aux.model ?? '',
+                })}
               </div>
             )}
             {health.warnings.length > 0 && (
@@ -586,19 +640,26 @@ export function DebateWorkspace() {
                 ))}
               </ul>
             )}
+            <a
+              href="/settings"
+              className="mt-1.5 flex items-center gap-1 border-t border-slate-200 pt-1.5 text-[10px] font-medium text-slate-500 hover:text-slate-800"
+            >
+              <Settings className="h-3 w-3" />
+              {t('Model settings')}
+            </a>
           </div>
         )}
 
         {/* Saved Debate List */}
-        <div className="flex-1 space-y-1 overflow-y-auto px-2.5 pb-3">
+        <div className={sidebarOpen ? 'flex-1 space-y-1 overflow-y-auto px-2.5 pb-3' : 'hidden'}>
           <div className="px-1.5 py-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-            Saved Discussions ({debates.length})
+            {t('Saved Discussions ({count})', { count: debates.length })}
           </div>
           {loadingList ? (
-            <div className="px-2 py-4 text-xs text-slate-400">Loading sessions...</div>
+            <div className="px-2 py-4 text-xs text-slate-400">{t('Loading sessions...')}</div>
           ) : debates.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-400">
-              No debates yet.
+              {t('No debates yet.')}
             </div>
           ) : (
             debates.map((item) => {
@@ -623,20 +684,20 @@ export function DebateWorkspace() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-semibold">{item.title}</div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
-                      <span>{item.agentCount} agents</span>
+                      <span>{t('{count} agents', { count: item.agentCount })}</span>
                       <span>·</span>
                       <span>
                         T{item.currentTurn}/{item.maxTurns}
                       </span>
                       <span>·</span>
-                      <span className="capitalize">{item.status}</span>
+                      <span className="capitalize">{t(item.status)}</span>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={(e) => handleDeleteDebate(item.id, e)}
                     className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100"
-                    title="Delete debate"
+                    title={t('Delete debate')}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -662,6 +723,13 @@ export function DebateWorkspace() {
               </button>
             )}
             <span className="text-xs font-semibold text-slate-800">AgentDebate</span>
+            <a
+              href="/settings"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+              title={t('Model settings')}
+            >
+              <Settings className="h-4 w-4" />
+            </a>
           </div>
           {activeSession && (
             <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
@@ -672,7 +740,7 @@ export function DebateWorkspace() {
                   mobilePane === 'chat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
                 }`}
               >
-                Group Chat
+                {t('Group Chat')}
               </button>
               <button
                 type="button"
@@ -681,23 +749,11 @@ export function DebateWorkspace() {
                   mobilePane === 'dashboard' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
                 }`}
               >
-                Dashboard
+                {t('Dashboard')}
               </button>
             </div>
           )}
         </div>
-
-        {/* Desktop Sidebar Expand Floating Button */}
-        {!sidebarOpen && (
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(true)}
-            className="fixed bottom-4 left-4 z-30 hidden items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md hover:bg-slate-50 lg:inline-flex"
-          >
-            <PanelLeftOpen className="h-3.5 w-3.5" />
-            Sessions
-          </button>
-        )}
 
         {/* Warnings (degradation notices) */}
         {warningBanner && (
@@ -712,7 +768,7 @@ export function DebateWorkspace() {
                 onClick={() => setWarningBanner(null)}
                 className="font-medium underline"
               >
-                Dismiss
+                {t('Dismiss')}
               </button>
             </div>
           </div>
@@ -731,7 +787,7 @@ export function DebateWorkspace() {
                 onClick={() => setErrorBanner(null)}
                 className="font-medium underline"
               >
-                Dismiss
+                {t('Dismiss')}
               </button>
             </div>
           </div>
@@ -743,9 +799,13 @@ export function DebateWorkspace() {
             <div className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
-                No LLM API key detected in .env.local. Copy .env.example to .env.local and add
-                OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY (or point OPENAI_BASE_URL to
-                local Ollama).
+                {t('No model is configured. Add a model profile in')}{' '}
+                <a href="/settings" className="font-semibold underline">
+                  {t('Settings')}
+                </a>
+                {t(
+                  ', or copy .env.example to .env.local and set OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY (or point OPENAI_BASE_URL to local Ollama).'
+                )}
               </span>
             </div>
           </div>
@@ -759,12 +819,12 @@ export function DebateWorkspace() {
                 <Sparkles className="h-6 w-6" />
               </div>
               <h2 className="mt-4 text-xl font-bold text-slate-900">
-                Welcome to AgentDebate
+                {t('Welcome to AgentDebate')}
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Spin up a lightweight WeChat-style group discussion where AI personas debate,
-                research live web sources, shift their stances dynamically, and synthesize a clear
-                consensus or conflict map.
+                {t(
+                  'Spin up a lightweight WeChat-style group discussion where AI personas debate, research live web sources, shift their stances dynamically, and synthesize a clear consensus or conflict map.'
+                )}
               </p>
 
               <div className="mt-5 flex flex-wrap justify-center gap-2.5">
@@ -774,14 +834,14 @@ export function DebateWorkspace() {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#07C160] px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-[#06ad56]"
                 >
                   <Plus className="h-4 w-4" />
-                  Custom Debate Setup
+                  {t('Custom Debate Setup')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleQuickCreateTemplate(0)}
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
                 >
-                  Try: Monolith vs Microservices
+                  {t('Try: Monolith vs Microservices')}
                 </button>
                 <button
                   type="button"

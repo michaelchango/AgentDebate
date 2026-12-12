@@ -227,6 +227,8 @@ async function setup(
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-debate-it-'));
   tempDirs.push(dir);
   process.env.AGENT_DEBATE_DATA_DIR = dir;
+  // Never pick up a developer's real settings file.
+  process.env.AGENT_DEBATE_SETTINGS_FILE = path.join(dir, 'settings.json');
 
   const stub = await startStub(stubOptions);
   stubs.push(stub);
@@ -240,6 +242,7 @@ async function setup(
 
 afterEach(async () => {
   delete process.env.AGENT_DEBATE_DATA_DIR;
+  delete process.env.AGENT_DEBATE_SETTINGS_FILE;
   delete process.env.LLM_AUX_MODEL;
   delete process.env.LLM_AUX_PROVIDER;
   delete process.env.LLM_AUX_BASE_URL;

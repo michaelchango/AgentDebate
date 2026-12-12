@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import type { AgentConfig, StancePoint } from '@/lib/types';
+import { useI18n } from './I18nProvider';
 
 interface StanceChartProps {
   agents: AgentConfig[];
@@ -10,6 +11,7 @@ interface StanceChartProps {
 }
 
 export function StanceChart({ agents, stanceHistory, maxTurns }: StanceChartProps) {
+  const { t } = useI18n();
   const [hovered, setHovered] = useState<{
     agent: AgentConfig;
     point: StancePoint;
@@ -70,16 +72,18 @@ export function StanceChart({ agents, stanceHistory, maxTurns }: StanceChartProp
     <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-xs font-semibold tracking-wide text-slate-700 uppercase">
-          Opinion Shift Timeline
+          {t('Opinion Shift Timeline')}
         </span>
-        <span className="text-[11px] text-slate-400">-100 Oppose · 0 Neutral · +100 Support</span>
+        <span className="text-[11px] text-slate-400">
+          {t('-100 Oppose · 0 Neutral · +100 Support')}
+        </span>
       </div>
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full overflow-visible select-none"
         role="img"
-        aria-label="Agent opinion shift timeline chart"
+        aria-label={t('Agent opinion shift timeline chart')}
       >
         {/* Horizontal gridlines */}
         {yTicks.map((tick) => {
@@ -203,10 +207,12 @@ export function StanceChart({ agents, stanceHistory, maxTurns }: StanceChartProp
         <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
           <div className="flex items-center justify-between font-medium">
             <span>
-              {hovered.agent.avatar} {hovered.agent.name} · Turn {hovered.point.turn}
+              {hovered.agent.avatar} {hovered.agent.name} · {t('Turn {turn}', { turn: hovered.point.turn })}
             </span>
             <span className="font-mono">
-              Score {hovered.point.score > 0 ? `+${hovered.point.score}` : hovered.point.score}
+              {t('Score {score}', {
+                score: hovered.point.score > 0 ? `+${hovered.point.score}` : hovered.point.score,
+              })}
               {hovered.point.delta !== 0 && (
                 <span
                   className={

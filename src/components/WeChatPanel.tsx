@@ -13,6 +13,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import type { AgentConfig, ChatMessage, DebateSession } from '@/lib/types';
+import { useI18n } from './I18nProvider';
 
 interface StreamingDraft {
   messageId: string;
@@ -118,6 +119,7 @@ export function WeChatPanel({
   onSendUserMessage,
   onJumpToResearch,
 }: WeChatPanelProps) {
+  const { t } = useI18n();
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [showBrief, setShowBrief] = useState(false);
@@ -167,27 +169,27 @@ export function WeChatPanel({
       return (
         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
-          Live
+          {t('Live')}
         </span>
       );
     }
     if (session.status === 'completed') {
       return (
         <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-          Completed
+          {t('Completed')}
         </span>
       );
     }
     if (session.status === 'paused') {
       return (
         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-          Paused
+          {t('Paused')}
         </span>
       );
     }
     return (
       <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-700">
-        Ready
+        {t('Ready')}
       </span>
     );
   })();
@@ -204,7 +206,10 @@ export function WeChatPanel({
               </h1>
               {statusBadge}
               <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
-                Turn {session.currentTurn}/{session.scenario.maxTurns}
+                {t('Turn {current}/{max}', {
+                  current: session.currentTurn,
+                  max: session.scenario.maxTurns,
+                })}
               </span>
             </div>
             <p className="mt-0.5 truncate text-xs text-slate-500">{session.scenario.topic}</p>
@@ -219,10 +224,10 @@ export function WeChatPanel({
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
               }`}
-              title="Toggle Scenario Brief"
+              title={t('Toggle Scenario Brief')}
             >
               <Info className="h-3.5 w-3.5" />
-              Brief
+              {t('Brief')}
             </button>
 
             {isRunning ? (
@@ -232,7 +237,7 @@ export function WeChatPanel({
                 className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-amber-600"
               >
                 <Pause className="h-3.5 w-3.5" />
-                Pause
+                {t('Pause')}
               </button>
             ) : (
               <button
@@ -243,10 +248,10 @@ export function WeChatPanel({
               >
                 <Play className="h-3.5 w-3.5" />
                 {session.currentTurn === 0
-                  ? 'Start Debate'
+                  ? t('Start Debate')
                   : session.status === 'completed'
-                    ? 'Continue'
-                    : 'Resume'}
+                    ? t('Continue')
+                    : t('Resume')}
               </button>
             )}
 
@@ -255,14 +260,14 @@ export function WeChatPanel({
               onClick={onConclude}
               disabled={isConcluding || session.messages.length <= 1}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 disabled:opacity-40"
-              title="Stop and synthesize final consensus or conflict summary"
+              title={t('Stop and synthesize final consensus or conflict summary')}
             >
               {isConcluding ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Flag className="h-3.5 w-3.5 text-indigo-600" />
               )}
-              Conclude
+              {t('Conclude')}
             </button>
           </div>
         </div>
@@ -271,16 +276,16 @@ export function WeChatPanel({
         {showBrief && (
           <div className="mt-2.5 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700 shadow-2xs">
             <div>
-              <span className="font-semibold text-slate-900">Topic: </span>
+              <span className="font-semibold text-slate-900">{t('Topic: ')}</span>
               {session.scenario.topic}
             </div>
             <div className="mt-1">
-              <span className="font-semibold text-slate-900">Goal: </span>
+              <span className="font-semibold text-slate-900">{t('Goal: ')}</span>
               {session.scenario.goal}
             </div>
             {session.scenario.background && (
               <div className="mt-1 text-slate-600">
-                <span className="font-semibold text-slate-900">Background: </span>
+                <span className="font-semibold text-slate-900">{t('Background: ')}</span>
                 {session.scenario.background}
               </div>
             )}
@@ -331,7 +336,7 @@ export function WeChatPanel({
               <div key={msg.id} className="flex items-start justify-end gap-2.5">
                 <div className="flex max-w-[78%] flex-col items-end">
                   <div className="mb-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-                    <span>You (Participant)</span>
+                    <span>{t('You (Participant)')}</span>
                   </div>
                   <div className="relative rounded-xl rounded-tr-xs bg-[#95EC69] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-slate-900 shadow-2xs">
                     <div className="whitespace-pre-wrap">
@@ -380,7 +385,7 @@ export function WeChatPanel({
                       className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.2 text-[10px] font-medium text-sky-700 hover:bg-sky-100"
                     >
                       <BookOpen className="h-2.5 w-2.5" />
-                      Cited data
+                      {t('Cited data')}
                     </button>
                   )}
                 </div>
@@ -408,7 +413,7 @@ export function WeChatPanel({
               <div className="mb-1 flex items-center gap-1.5 text-[11px]">
                 <span className="font-semibold text-slate-700">{streamingDraft.agent.name}</span>
                 <span className="text-slate-500">· {streamingDraft.agent.role}</span>
-                <span className="text-emerald-600">typing…</span>
+                <span className="text-emerald-600">{t('typing…')}</span>
               </div>
               <div className="rounded-xl rounded-tl-xs border border-emerald-200 bg-white px-3.5 py-2.5 text-[13.5px] leading-relaxed text-slate-900 shadow-2xs">
                 <div className="whitespace-pre-wrap">
@@ -438,7 +443,7 @@ export function WeChatPanel({
       <div className="border-t border-slate-300/70 bg-[#F5F5F5] px-3 py-2.5">
         {/* Quick @mention chips */}
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-slate-400">Mention:</span>
+          <span className="text-[11px] text-slate-400">{t('Mention:')}</span>
           {session.agents.map((agent) => (
             <button
               key={agent.id}
@@ -463,7 +468,9 @@ export function WeChatPanel({
                 void handleSend();
               }
             }}
-            placeholder="Interject in the group chat (use @Name to direct the next speaker)..."
+            placeholder={t(
+              'Interject in the group chat (use @Name to direct the next speaker)...'
+            )}
             className="flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
           />
           <button
@@ -472,7 +479,7 @@ export function WeChatPanel({
             className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#07C160] px-4 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#06ad56] disabled:opacity-40"
           >
             <Send className="h-3.5 w-3.5" />
-            Send
+            {t('Send')}
           </button>
         </form>
       </div>

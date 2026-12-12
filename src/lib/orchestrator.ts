@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { extractMessageContent } from './stance';
+import { translate, type Locale } from './i18n';
 import { generateJson, generateText, getAuxModelConfig, type LLMMessage } from './llm';
 import { normalizeOutcome } from './outcome';
 import { fetchUrlContent, loadScenarioUrls, webSearch } from './research';
@@ -65,7 +66,13 @@ const MAX_TURN_BUDGET = 40;
  * Shown when a participant asks a question after the turn budget is already
  * spent: the question is kept, but no further agent turn can be scheduled.
  */
-const BUDGET_EXHAUSTED_WARNING = `Turn budget exhausted (limit ${MAX_TURN_BUDGET}): the participant's question was recorded, but no additional agent turn could be scheduled.`;
+function budgetExhaustedWarning(locale: Locale): string {
+  return translate(
+    locale,
+    'Turn budget exhausted (limit {limit}): the participant\'s question was recorded, but no additional agent turn could be scheduled.',
+    { limit: MAX_TURN_BUDGET }
+  );
+}
 
 function clearOrphanTimer(run: ActiveRun): void {
   if (run.orphanTimer) {
@@ -174,17 +181,27 @@ interface LLMFallbackCandidate {
  */
 async function generateJsonWithFallback<T>(
   spec: LLMCallSpec,
-  candidates: LLMFallbackCandidate[]
+  candidates: LLMFallbackCandidate[],
+  locale: Locale = 'en'
 ): Promise<{ data: T | null; failures: string[] }> {
   const failures: string[] = [];
 
   for (const candidate of candidates) {
     try {
-      const data = await generateJson<T>({ ...spec, modelConfig: candidate.modelConfig });
+      const data = await generateJson<T>({
+        ...spec,
+        modelConfig: candidate.modelConfig,
+        locale,
+      });
       return { data, failures };
     } catch (err) {
-      const message = (err as Error)?.message || 'unknown error';
-      failures.push(`${candidate.label} call failed — ${message.slice(0, 160)}`);
+      const message = (err as Error)?.message || translate(locale, 'unknown error');
+      failures.push(
+        translate(locale, '{label} call failed — {message}', {
+          label: translate(locale, candidate.label),
+          message: message.slice(0, 160),
+        })
+      );
     }
   }
 
@@ -267,7 +284,8 @@ interface SpeakerSelection {
 
 async function selectNextSpeaker(
   session: DebateSession,
-  signal: AbortSignal
+  signal: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<SpeakerSelection> {
   const agents = session.agents;
   const lastAgentMsg = [...session.messages].reverse().find((m) => m.senderType === 'agent');
@@ -353,7 +371,7 @@ ${formatRecentTranscript(session, 8)}`,
     concludeReason?: string;
     nextAgentId?: string;
     moderatorNote?: string;
-  }>(spec, candidates);
+  }>(spec, candidates, locale);
 
   if (!decision) {
     // Deterministic round-robin fallback, but never silently: the user is told
@@ -363,7 +381,11 @@ ${formatRecentTranscript(session, 8)}`,
       nextAgent: fallback,
       shouldConclude: false,
       moderatorNote: `Next speaker: ${fallback.name}`,
-      warning: `AI moderator unavailable (${failures.join('; ')}). Falling back to automatic turn rotation.`,
+      warning: translate(
+        locale,
+        'AI moderator unavailable ({failures}). Falling back to automatic turn rotation.',
+        { failures: failures.join('; ') }
+      ),
     };
   }
 
@@ -372,7 +394,9 @@ ${formatRecentTranscript(session, 8)}`,
     return {
       nextAgent: eligibleAgents[0],
       shouldConclude: true,
-      concludeReason: decision.concludeReason || 'Moderator determined discussion has reached a conclusion.',
+      concludeReason:
+        decision.concludeReason ||
+        translate(locale, 'Moderator determined discussion has reached a conclusion.'),
       moderatorNote: decision.moderatorNote || 'Concluding discussion.',
     };
   }
@@ -398,7 +422,8 @@ async function planAgentResearch(
   session: DebateSession,
   agent: AgentConfig,
   latestStance: StancePoint,
-  signal: AbortSignal
+  signal: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<ResearchPlan> {
   const spec: LLMCallSpec = {
     signal,
@@ -433,13 +458,17 @@ ${formatRecentTranscript(session, 5)}`,
   const { data: plan, failures } = await generateJsonWithFallback<{
     tool?: 'none' | 'web_search' | 'fetch_url';
     queryOrUrl?: string;
-  }>(spec, candidates);
+  }>(spec, candidates, locale);
 
   if (!plan) {
     return {
       tool: 'none',
       queryOrUrl: '',
-      warning: `Research planning unavailable (${failures.join('; ')}). Continuing without web search this turn.`,
+      warning: translate(
+        locale,
+        'Research planning unavailable ({failures}). Continuing without web search this turn.',
+        { failures: failures.join('; ') }
+      ),
     };
   }
 
@@ -462,7 +491,8 @@ ${formatRecentTranscript(session, 5)}`,
 function buildTranscriptOutcome(
   session: DebateSession,
   latestStances: Record<string, StancePoint>,
-  spreadInfo: { min: number; max: number; spread: number; average: number }
+  spreadInfo: { min: number; max: number; spread: number; average: number },
+  locale: Locale = 'en'
 ): Record<string, unknown> {
   const agentSummary = session.agents
     .map((a) => {
@@ -476,25 +506,35 @@ function buildTranscriptOutcome(
     .filter((entry) => Boolean(entry.res.url))
     .slice(0, 5)
     .map((entry) => ({
-      claim: `${entry.agentName} consulted "${entry.query}"`,
+      claim: translate(locale, '{agent} consulted "{query}"', {
+        agent: entry.agentName,
+        query: entry.query,
+      }),
       sourceTitle: entry.res.title,
       sourceUrl: entry.res.url,
     }));
 
   return {
     reachedConsensus: spreadInfo.spread <= session.scenario.consensusThreshold,
-    headline: 'Transcript summary (model synthesis unavailable)',
-    summary: `The synthesis model could not return a structured report for this debate, so this summary was derived directly from the transcript.\n\n${agentSummary}`,
+    headline: translate(locale, 'Transcript summary (model synthesis unavailable)'),
+    summary: translate(
+      locale,
+      'The synthesis model could not return a structured report for this debate, so this summary was derived directly from the transcript.\n\n{agents}',
+      { agents: agentSummary }
+    ),
     agreements: [],
     conflicts: [],
     keyEvidence: cited,
-    nextSteps: ['Review the group chat transcript for the full arguments and citations.'],
+    nextSteps: [
+      translate(locale, 'Review the group chat transcript for the full arguments and citations.'),
+    ],
   };
 }
 
 export async function generateDebateOutcome(
   session: DebateSession,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<DebateOutcome> {
   const latestStances = getLatestStanceMap(session);
   const spreadInfo = computeStanceSpread(session);
@@ -503,6 +543,7 @@ export async function generateDebateOutcome(
   const synthesize = () =>
     generateJson<unknown>({
     signal,
+    locale,
     temperature: 0.3,
     maxTokens: 3000,
     messages: [
@@ -574,7 +615,7 @@ ${formatRecentTranscript(session, 200, 24_000)}`,
     if (signal?.aborted || (err as Error)?.name === 'AbortError') throw err;
     // The model refused, timed out, or returned something unusable. Fall back
     // to a report derived from the transcript instead of losing the debate.
-    raw = buildTranscriptOutcome(session, latestStances, spreadInfo);
+    raw = buildTranscriptOutcome(session, latestStances, spreadInfo, locale);
   }
 
   return normalizeOutcome(raw, session.title);
@@ -589,10 +630,11 @@ interface PendingStream {
 
 export async function runDebateLoop(
   sessionId: string,
-  emitPrimary: (event: SSEEvent) => void
+  emitPrimary: (event: SSEEvent) => void,
+  locale: Locale = 'en'
 ): Promise<void> {
   if (activeRuns.has(sessionId)) {
-    throw new Error('Debate is already running');
+    throw new Error(translate(locale, 'Debate is already running'));
   }
 
   const run: ActiveRun = {
@@ -635,7 +677,7 @@ export async function runDebateLoop(
       senderRole: pendingStream.agent.role,
       avatar: pendingStream.agent.avatar,
       color: pendingStream.agent.color,
-      content: `${content}\n\n_(reply interrupted before it finished)_`,
+      content: `${content}\n\n${translate(locale, '_(reply interrupted before it finished)_')}`,
       timestamp: new Date().toISOString(),
     };
 
@@ -652,7 +694,7 @@ export async function runDebateLoop(
 
   try {
     let session = await getDebate(sessionId);
-    if (!session) throw new Error('Debate session not found');
+    if (!session) throw new Error(translate(locale, 'Debate session not found'));
 
     // Load scenario reference URLs once if not yet fetched
     if (
@@ -661,7 +703,8 @@ export async function runDebateLoop(
     ) {
       const fetched = await loadScenarioUrls(
         session.scenario.referenceUrls,
-        run.abortController.signal
+        run.abortController.signal,
+        locale
       );
       // A new object, so the session that was read from storage is never
       // edited in place.
@@ -726,11 +769,11 @@ export async function runDebateLoop(
         // participant asked for cannot be granted. Say so instead of dropping
         // the question silently.
         const exhausted = await updateDebate(sessionId, (latest) => {
-          latest.lastWarning = BUDGET_EXHAUSTED_WARNING;
+          latest.lastWarning = budgetExhaustedWarning(locale);
         });
         if (!exhausted) throw new SessionDeletedError();
         session = exhausted;
-        emit({ type: 'warning', message: BUDGET_EXHAUSTED_WARNING });
+        emit({ type: 'warning', message: budgetExhaustedWarning(locale) });
       }
 
       if (session.currentTurn >= session.scenario.maxTurns || moderatorEnded) {
@@ -757,8 +800,10 @@ export async function runDebateLoop(
           type: 'moderator_thinking',
           turn: session.currentTurn,
           note: moderatorEnded
-            ? 'The moderator already ended the discussion. Refreshing the final outcome...'
-            : `Reached max turns (${session.scenario.maxTurns}). Generating final outcome...`,
+            ? translate(locale, 'The moderator already ended the discussion. Refreshing the final outcome...')
+            : translate(locale, 'Reached max turns ({max}). Generating final outcome...', {
+                max: session.scenario.maxTurns,
+              }),
         });
         break;
       }
@@ -769,10 +814,10 @@ export async function runDebateLoop(
       emit({
         type: 'moderator_thinking',
         turn: nextTurn,
-        note: 'Moderator is selecting next speaker...',
+        note: translate(locale, 'Moderator is selecting next speaker...'),
       });
 
-      const selection = await selectNextSpeaker(session, run.abortController.signal);
+      const selection = await selectNextSpeaker(session, run.abortController.signal, locale);
       if (run.paused || run.abortController.signal.aborted) break;
       if (selection.warning) {
         turnWarnings.push(selection.warning);
@@ -817,7 +862,8 @@ export async function runDebateLoop(
         session,
         agent,
         prevStance,
-        run.abortController.signal
+        run.abortController.signal,
+        locale
       );
       if (run.paused || run.abortController.signal.aborted) break;
       if (researchPlan.warning) {
@@ -842,14 +888,19 @@ export async function runDebateLoop(
             const doc = await fetchUrlContent(
               researchPlan.queryOrUrl,
               2500,
-              run.abortController.signal
+              run.abortController.signal,
+              locale
             );
             results = [{ title: doc.title, url: doc.url, snippet: doc.content.slice(0, 500) }];
           } else {
-            const search = await webSearch(researchPlan.queryOrUrl, 4);
+            const search = await webSearch(researchPlan.queryOrUrl, 4, locale);
             results = search.results;
             if (search.degradedFrom) {
-              const degradedWarning = `Web search fell back to ${search.backend} after ${search.degradedFrom}.`;
+              const degradedWarning = translate(
+                locale,
+                'Web search fell back to {backend} after {failures}.',
+                { backend: search.backend, failures: search.degradedFrom }
+              );
               turnWarnings.push(degradedWarning);
               emit({ type: 'warning', message: degradedWarning });
             }
@@ -875,8 +926,16 @@ export async function runDebateLoop(
             senderName: agent.name,
             content:
               researchPlan.tool === 'fetch_url'
-                ? `${agent.name} read ${researchPlan.queryOrUrl} (${results.length} source)`
-                : `${agent.name} searched "${researchPlan.queryOrUrl}" (${results.length} results)`,
+                ? translate(locale, '{name} read {url} ({count} source)', {
+                    name: agent.name,
+                    url: researchPlan.queryOrUrl,
+                    count: results.length,
+                  })
+                : translate(locale, '{name} searched "{query}" ({count} results)', {
+                    name: agent.name,
+                    query: researchPlan.queryOrUrl,
+                    count: results.length,
+                  }),
             researchIds: [researchEvent.id],
             systemKind: 'research',
             timestamp: new Date().toISOString(),
@@ -896,9 +955,15 @@ export async function runDebateLoop(
           // A pause is not a research failure — let the loop wind down quietly.
           if (run.paused || run.abortController.signal.aborted) throw err;
           // Continue the debate turn even if external research fails, but say so.
-          const failureWarning = `External research failed for "${researchPlan.queryOrUrl}" — ${
-            (err as Error).message?.slice(0, 140) ?? 'unknown error'
-          }`;
+          const failureWarning = translate(
+            locale,
+            'External research failed for "{query}" — {error}',
+            {
+              query: researchPlan.queryOrUrl,
+              error:
+                (err as Error).message?.slice(0, 140) ?? translate(locale, 'unknown error'),
+            }
+          );
           turnWarnings.push(failureWarning);
           emit({ type: 'warning', message: failureWarning });
         }
@@ -926,6 +991,7 @@ export async function runDebateLoop(
       const rawOutput = await generateText({
         modelConfig: agent.modelConfig,
         signal: run.abortController.signal,
+        locale,
         temperature: 0.7,
         maxTokens: 900,
         messages: [
@@ -997,7 +1063,11 @@ ${formatRecentTranscript(session, 10)}`,
       const hasReply = parsed.content.trim().length > 0;
       let silentNotice: ChatMessage | null = null;
       if (!hasReply) {
-        const emptyWarning = `${agent.name} returned an empty reply; the turn was recorded without a message.`;
+        const emptyWarning = translate(
+          locale,
+          '{name} returned an empty reply; the turn was recorded without a message.',
+          { name: agent.name }
+        );
         turnWarnings.push(emptyWarning);
         emit({ type: 'warning', message: emptyWarning });
         silentNotice = {
@@ -1006,7 +1076,11 @@ ${formatRecentTranscript(session, 10)}`,
           senderType: 'system',
           senderId: 'moderator',
           senderName: 'Moderator',
-          content: `${agent.name} stayed silent this turn (the model returned an empty reply).`,
+          content: translate(
+            locale,
+            '{name} stayed silent this turn (the model returned an empty reply).',
+            { name: agent.name }
+          ),
           systemKind: 'status',
           timestamp: new Date().toISOString(),
         };
@@ -1044,7 +1118,13 @@ ${formatRecentTranscript(session, 10)}`,
           senderType: 'system',
           senderId: 'stance_shift',
           senderName: agent.name,
-          content: `${agent.name} shifted stance ${prevStance.score} → ${parsed.score} (${sign}): ${parsed.shiftReason}`,
+          content: translate(locale, '{name} shifted stance {from} → {to} ({delta}): {reason}', {
+            name: agent.name,
+            from: prevStance.score,
+            to: parsed.score,
+            delta: sign,
+            reason: parsed.shiftReason,
+          }),
           systemKind: 'stance_shift',
           timestamp: new Date().toISOString(),
         };
@@ -1089,7 +1169,7 @@ ${formatRecentTranscript(session, 10)}`,
     if (!finalSession) throw new SessionDeletedError();
     session = finalSession;
 
-    const outcome = await generateDebateOutcome(session, run.abortController.signal);
+    const outcome = await generateDebateOutcome(session, run.abortController.signal, locale);
     const updated = await updateDebate(sessionId, (latest) => {
       latest.outcome = outcome;
       latest.status = 'completed';
@@ -1105,7 +1185,7 @@ ${formatRecentTranscript(session, 10)}`,
     await persistPartialReply();
 
     if (err instanceof SessionDeletedError) {
-      emit({ type: 'error', message: 'Debate session was deleted.' });
+      emit({ type: 'error', message: translate(locale, 'Debate session was deleted.') });
       return;
     }
 
@@ -1115,7 +1195,7 @@ ${formatRecentTranscript(session, 10)}`,
       });
       emit({ type: 'status_changed', status: 'paused', reason: 'Paused' });
     } else {
-      const message = (err as Error).message || 'Debate loop failed';
+      const message = (err as Error).message || translate(locale, 'Debate loop failed');
       await updateDebate(sessionId, (latest) => {
         if (latest.status === 'running') latest.status = 'paused';
         latest.lastError = message;

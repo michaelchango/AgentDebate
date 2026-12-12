@@ -4,7 +4,7 @@ A simple, lightweight multi-agent debate system built with **Next.js (TypeScript
 
 ## Features
 
-- **Scenario Setup**: Configure topics, goals, background context, reference URLs, max turns, and agent personas/stances. Includes starter templates (English & Chinese), 1-click **AI Suggest Agents**, and optional per-agent model overrides.
+- **Scenario Setup**: Configure topics, goals, background context, reference URLs, max turns, and agent personas/stances. Includes starter templates (English & Chinese), 1-click **AI Suggest Agents**, and per-agent model profile selection.
 - **WeChat-Style Group Chat**: Agents debate in a familiar group-chat UI with `@mention` routing, inline research & stance-shift pills, live token streaming, and human participant interjection/pause/resume anytime. Reloading the page or opening a second tab re-attaches to a debate that is still running; if every client disconnects, the debate pauses on its own after a 20-second grace period.
 - **External Research**: Built-in zero-key DuckDuckGo/Wikipedia search and HTML URL reader, with optional Tavily or Serper API key upgrades.
 - **Real-Time Dashboard**: Live multi-line Opinion Shift Chart (`-100` to `+100`), per-agent stance cards, convergence spread meter, and chronological research activity feed.
@@ -31,6 +31,27 @@ A simple, lightweight multi-agent debate system built with **Next.js (TypeScript
    Open [http://localhost:3000](http://localhost:3000).
 
 ## Configuration
+
+### Model settings (web UI)
+
+Open **/settings** (linked from the sidebar) to configure models without touching
+`.env.local`:
+
+- **Model profiles** — a profile is one endpoint + one key + a default model.
+  Create as many as you need (OpenAI, DeepSeek, a local Ollama, …). Each profile
+  has **Test connection** and **List models** buttons, so a typo is caught before
+  a debate starts.
+- **Default profile** — used by every agent that does not pick one.
+- **Auxiliary profile** — the cheaper model for moderator routing and research
+  planning.
+- **Web research** — Tavily, Serper, or the zero-key fallback.
+
+When a debate is created, each agent picks a profile under *Per-Agent Model
+Override*. The debate record only stores the profile id, never the key.
+
+Keys live in `data/settings.json` (plain text, git-ignored) and are never
+written into a debate record or an export. The settings file takes precedence
+over the environment variables below, which stay the fallback for deployments.
 
 ### Auxiliary model (moderator + research planning)
 
@@ -59,7 +80,8 @@ A per-agent model override (Scenario setup) or `LLM_AUX_BASE_URL` may point at a
 forwards `OPENAI_API_KEY` to a host it was not configured for, so a remote URL
 in those fields is rejected instead of leaking the key. For a remote
 OpenAI-compatible provider, set `OPENAI_BASE_URL` instead — that is the endpoint
-the key belongs to.
+the key belongs to — or create a profile for it in **/settings**, which pairs a
+remote endpoint with its own key.
 
 ### Access token
 

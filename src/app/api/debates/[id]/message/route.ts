@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isAuthorized, unauthorizedResponse } from '@/lib/auth';
+import { getRequestLocale, translate } from '@/lib/i18n';
 import { extractMentions } from '@/lib/stance';
 import { getDebate, updateDebate } from '@/lib/storage';
 import type { ChatMessage } from '@/lib/types';
@@ -15,12 +16,16 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   if (!isAuthorized(req)) return unauthorizedResponse();
+  const locale = getRequestLocale(req);
   try {
     const { id } = await context.params;
     const body = UserMessageSchema.parse(await req.json());
     const snapshot = await getDebate(id);
     if (!snapshot) {
-      return NextResponse.json({ error: 'Debate session not found' }, { status: 404 });
+      return NextResponse.json(
+        { error: translate(locale, 'Debate session not found') },
+        { status: 404 }
+      );
     }
 
     const msg: ChatMessage = {
@@ -53,11 +58,17 @@ export async function POST(
     });
 
     if (!saved) {
-      return NextResponse.json({ error: 'Debate session not found' }, { status: 404 });
+      return NextResponse.json(
+        { error: translate(locale, 'Debate session not found') },
+        { status: 404 }
+      );
     }
 
     return NextResponse.json({ message: msg, session: saved }, { status: 201 });
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message || 'Invalid message' }, { status: 400 });
+    return NextResponse.json(
+      { error: (err as Error).message || translate(locale, 'Invalid message') },
+      { status: 400 }
+    );
   }
 }

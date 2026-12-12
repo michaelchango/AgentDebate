@@ -1,6 +1,8 @@
 export type LLMProvider = 'openai' | 'gemini' | 'anthropic';
 
 export interface AgentModelConfig {
+  /** References a configured model profile; the key itself stays in the settings file. */
+  profileId?: string;
   provider?: LLMProvider;
   model?: string;
   baseUrl?: string;

@@ -4,5 +4,8 @@ out/
 .env
 .env*.local
 data/debates/
+# Model keys configured through the Settings page.
+data/settings.json
+data/settings.json.tmp
 *.tsbuildinfo
 next-env.d.ts

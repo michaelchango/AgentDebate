@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { isAuthorized, unauthorizedResponse } from '@/lib/auth';
+import { getRequestLocale, translate } from '@/lib/i18n';
 import {
   generateDebateOutcome,
   pauseDebateRun,
@@ -12,6 +13,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   if (!isAuthorized(req)) return unauthorizedResponse();
+  const locale = getRequestLocale(req);
 
   try {
     const { id } = await context.params;
@@ -23,13 +25,21 @@ export async function POST(
 
     const session = await getDebate(id);
     if (!session) {
-      return NextResponse.json({ error: 'Debate session not found' }, { status: 404 });
+      return NextResponse.json(
+        { error: translate(locale, 'Debate session not found') },
+        { status: 404 }
+      );
     }
 
     // Nothing to synthesize yet: only the "discussion created" notice exists.
     if (!session.messages.some((m) => m.senderType !== 'system')) {
       return NextResponse.json(
-        { error: 'The debate has no agent or participant messages to synthesize yet.' },
+        {
+          error: translate(
+            locale,
+            'The debate has no agent or participant messages to synthesize yet.'
+          ),
+        },
         { status: 400 }
       );
     }
@@ -47,7 +57,7 @@ export async function POST(
       return NextResponse.json({ outcome: session.outcome, session: completed ?? session });
     }
 
-    const outcome = await generateDebateOutcome(session);
+    const outcome = await generateDebateOutcome(session, undefined, locale);
     const saved = await updateDebate(id, (latest) => {
       latest.outcome = outcome;
       latest.status = 'completed';
@@ -57,7 +67,7 @@ export async function POST(
     return NextResponse.json({ outcome, session: saved ?? session });
   } catch (err) {
     return NextResponse.json(
-      { error: (err as Error).message || 'Failed to generate outcome' },
+      { error: (err as Error).message || translate(locale, 'Failed to generate outcome') },
       { status: 500 }
     );
   }

@@ -4,6 +4,8 @@ import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
 import * as cheerio from 'cheerio';
+import { translate, type Locale } from './i18n';
+import { resolveSearchConfig } from './settings';
 import type { BackgroundDoc, ResearchResult } from './types';
 
 function parseIpv4Part(part: string): number | null {
@@ -140,13 +142,17 @@ function isBlockedHostname(hostname: string): boolean {
   return isBlockedIpLiteral(lower);
 }
 
-export function validatePublicUrl(rawUrl: string): URL {
+export function validatePublicUrl(rawUrl: string, locale: Locale = 'en'): URL {
   const parsed = new URL(rawUrl.trim());
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
+    throw new Error(
+      translate(locale, 'Unsupported URL protocol: {protocol}', { protocol: parsed.protocol })
+    );
   }
   if (isBlockedHostname(parsed.hostname)) {
-    throw new Error(`Blocked private/local hostname: ${parsed.hostname}`);
+    throw new Error(
+      translate(locale, 'Blocked private/local hostname: {hostname}', { hostname: parsed.hostname })
+    );
   }
   return parsed;
 }
@@ -160,25 +166,33 @@ export function validatePublicUrl(rawUrl: string): URL {
  * keeps the connection working when the first address happens to be an
  * unreachable IPv6 route.
  */
-export async function resolvePublicAddresses(hostname: string): Promise<string[]> {
+export async function resolvePublicAddresses(
+  hostname: string,
+  locale: Locale = 'en'
+): Promise<string[]> {
   const host = hostname.replace(/^\[|\]$/g, '');
 
   if (net.isIP(host)) {
     if (isBlockedIpLiteral(host)) {
-      throw new Error(`Blocked private/local address: ${hostname}`);
+      throw new Error(
+        translate(locale, 'Blocked private/local address: {hostname}', { hostname })
+      );
     }
     return [host];
   }
 
   const records = await dns.lookup(host, { all: true, verbatim: true });
   if (records.length === 0) {
-    throw new Error(`Could not resolve host: ${hostname}`);
+    throw new Error(translate(locale, 'Could not resolve host: {hostname}', { hostname }));
   }
 
   for (const record of records) {
     if (isBlockedIpLiteral(record.address)) {
       throw new Error(
-        `Blocked private address for host ${hostname}: ${record.address}`
+        translate(locale, 'Blocked private address for host {hostname}: {address}', {
+          hostname,
+          address: record.address,
+        })
       );
     }
   }
@@ -191,8 +205,11 @@ export async function resolvePublicAddresses(hostname: string): Promise<string[]
 }
 
 /** Convenience wrapper returning the first validated address. */
-export async function resolvePublicAddress(hostname: string): Promise<string> {
-  const addresses = await resolvePublicAddresses(hostname);
+export async function resolvePublicAddress(
+  hostname: string,
+  locale: Locale = 'en'
+): Promise<string> {
+  const addresses = await resolvePublicAddresses(hostname, locale);
   return addresses[0];
 }
 
@@ -237,7 +254,11 @@ export interface PublicFetchResult {
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_DECODED_BYTES = 16 * 1024 * 1024;
 
-function decodeBody(buffer: Buffer, encoding: string | null | undefined): string {
+function decodeBody(
+  buffer: Buffer,
+  encoding: string | null | undefined,
+  locale: Locale = 'en'
+): string {
   const enc = (encoding || '').toLowerCase();
   const options = { maxOutputLength: MAX_DECODED_BYTES };
   try {
@@ -258,7 +279,9 @@ function decodeBody(buffer: Buffer, encoding: string | null | undefined): string
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
       throw new Error(
-        `Response body exceeds the ${MAX_DECODED_BYTES} byte decompression limit`,
+        translate(locale, 'Response body exceeds the {bytes} byte decompression limit', {
+          bytes: MAX_DECODED_BYTES,
+        }),
         { cause: err }
       );
     }
@@ -271,7 +294,8 @@ function requestPinned(
   url: URL,
   addresses: string[],
   headers: Record<string, string>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<PublicFetchResult> {
   const transport = url.protocol === 'https:' ? https : http;
 
@@ -292,7 +316,11 @@ function requestPinned(
           received += chunk.length;
           if (received > MAX_RESPONSE_BYTES) {
             res.destroy(
-              new Error(`Response body exceeds the ${MAX_RESPONSE_BYTES} byte limit`)
+              new Error(
+                translate(locale, 'Response body exceeds the {bytes} byte limit', {
+                  bytes: MAX_RESPONSE_BYTES,
+                })
+              )
             );
             return;
           }
@@ -315,7 +343,8 @@ function requestPinned(
           try {
             body = decodeBody(
               Buffer.concat(chunks),
-              res.headers['content-encoding'] as string | undefined
+              res.headers['content-encoding'] as string | undefined,
+              locale
             );
           } catch (err) {
             reject(err);
@@ -353,25 +382,32 @@ function withFetchTimeout(signal?: AbortSignal): AbortSignal {
 async function fetchPublicUrl(
   rawUrl: string,
   headers: Record<string, string>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<PublicFetchResult> {
-  let current = validatePublicUrl(rawUrl);
+  let current = validatePublicUrl(rawUrl, locale);
 
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
     // Re-resolve and re-validate every hop so a public URL cannot redirect
     // into the private network, and pin the address we just approved.
-    const addresses = await resolvePublicAddresses(current.hostname);
-    const res = await requestPinned(current, addresses, headers, withFetchTimeout(signal));
+    const addresses = await resolvePublicAddresses(current.hostname, locale);
+    const res = await requestPinned(
+      current,
+      addresses,
+      headers,
+      withFetchTimeout(signal),
+      locale
+    );
 
     if (res.status < 300 || res.status >= 400) return res;
 
     const location = res.headers.get('location');
     if (!location) return res;
 
-    current = validatePublicUrl(new URL(location, current).toString());
+    current = validatePublicUrl(new URL(location, current).toString(), locale);
   }
 
-  throw new Error(`Too many redirects while fetching ${rawUrl}`);
+  throw new Error(translate(locale, 'Too many redirects while fetching {url}', { url: rawUrl }));
 }
 
 function decodeDuckDuckGoUrl(href: string): string {
@@ -385,7 +421,11 @@ function decodeDuckDuckGoUrl(href: string): string {
   }
 }
 
-export function parseDuckDuckGoHtml(html: string, limit = 4): ResearchResult[] {
+export function parseDuckDuckGoHtml(
+  html: string,
+  limit = 4,
+  locale: Locale = 'en'
+): ResearchResult[] {
   const $ = cheerio.load(html);
   const results: ResearchResult[] = [];
 
@@ -400,7 +440,7 @@ export function parseDuckDuckGoHtml(html: string, limit = 4): ResearchResult[] {
       results.push({
         title,
         url: decodeDuckDuckGoUrl(rawHref),
-        snippet: snippet || 'No snippet available.',
+        snippet: snippet || translate(locale, 'No snippet available.'),
       });
     }
   });
@@ -408,45 +448,59 @@ export function parseDuckDuckGoHtml(html: string, limit = 4): ResearchResult[] {
   return results;
 }
 
-async function searchWithTavily(query: string, limit: number): Promise<ResearchResult[]> {
+async function searchWithTavily(
+  query: string,
+  limit: number,
+  apiKey: string,
+  locale: Locale = 'en'
+): Promise<ResearchResult[]> {
   const res = await fetch('https://api.tavily.com/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      api_key: process.env.TAVILY_API_KEY,
+      api_key: apiKey,
       query,
       max_results: limit,
       search_depth: 'basic',
     }),
     signal: AbortSignal.timeout(12000),
   });
-  if (!res.ok) throw new Error(`Tavily error (${res.status})`);
+  if (!res.ok) {
+    throw new Error(translate(locale, 'Tavily error ({status})', { status: res.status }));
+  }
   const data = (await res.json()) as {
     results?: Array<{ title?: string; url?: string; content?: string }>;
   };
   return (data.results || []).slice(0, limit).map((r) => ({
-    title: r.title || r.url || 'Result',
+    title: r.title || r.url || translate(locale, 'Result'),
     url: r.url || '',
     snippet: (r.content || '').slice(0, 350),
   }));
 }
 
-async function searchWithSerper(query: string, limit: number): Promise<ResearchResult[]> {
+async function searchWithSerper(
+  query: string,
+  limit: number,
+  apiKey: string,
+  locale: Locale = 'en'
+): Promise<ResearchResult[]> {
   const res = await fetch('https://google.serper.dev/search', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-API-KEY': process.env.SERPER_API_KEY || '',
+      'X-API-KEY': apiKey,
     },
     body: JSON.stringify({ q: query, num: limit }),
     signal: AbortSignal.timeout(12000),
   });
-  if (!res.ok) throw new Error(`Serper error (${res.status})`);
+  if (!res.ok) {
+    throw new Error(translate(locale, 'Serper error ({status})', { status: res.status }));
+  }
   const data = (await res.json()) as {
     organic?: Array<{ title?: string; link?: string; snippet?: string }>;
   };
   return (data.organic || []).slice(0, limit).map((r) => ({
-    title: r.title || r.link || 'Result',
+    title: r.title || r.link || translate(locale, 'Result'),
     url: r.link || '',
     snippet: (r.snippet || '').slice(0, 350),
   }));
@@ -482,30 +536,46 @@ export interface WebSearchOutcome {
   degradedFrom?: string;
 }
 
-export async function webSearch(query: string, limit = 4): Promise<WebSearchOutcome> {
+export async function webSearch(
+  query: string,
+  limit = 4,
+  locale: Locale = 'en'
+): Promise<WebSearchOutcome> {
   const trimmed = query.trim();
   if (!trimmed) return { results: [], backend: 'none' };
 
   const failures: string[] = [];
   const degraded = () => (failures.length > 0 ? failures.join('; ') : undefined);
+  const { backend, apiKey } = resolveSearchConfig();
 
-  if (process.env.TAVILY_API_KEY) {
-    try {
-      return { results: await searchWithTavily(trimmed, limit), backend: 'tavily' };
-    } catch (err) {
-      failures.push(`Tavily (${(err as Error).message.slice(0, 80)})`);
-    }
-  }
-
-  if (process.env.SERPER_API_KEY) {
+  if (backend && !apiKey) {
+    failures.push(
+      translate(locale, '{backend} (selected in Settings but no API key is configured)', {
+        backend,
+      })
+    );
+  } else if (backend === 'tavily') {
     try {
       return {
-        results: await searchWithSerper(trimmed, limit),
+        results: await searchWithTavily(trimmed, limit, apiKey as string, locale),
+        backend: 'tavily',
+      };
+    } catch (err) {
+      failures.push(
+        translate(locale, 'Tavily ({error})', { error: (err as Error).message.slice(0, 80) })
+      );
+    }
+  } else if (backend === 'serper') {
+    try {
+      return {
+        results: await searchWithSerper(trimmed, limit, apiKey as string, locale),
         backend: 'serper',
         degradedFrom: degraded(),
       };
     } catch (err) {
-      failures.push(`Serper (${(err as Error).message.slice(0, 80)})`);
+      failures.push(
+        translate(locale, 'Serper ({error})', { error: (err as Error).message.slice(0, 80) })
+      );
     }
   }
 
@@ -522,16 +592,18 @@ export async function webSearch(query: string, limit = 4): Promise<WebSearchOutc
     });
     if (res.ok) {
       const html = await res.text();
-      const parsed = parseDuckDuckGoHtml(html, limit);
+      const parsed = parseDuckDuckGoHtml(html, limit, locale);
       if (parsed.length > 0) {
         return { results: parsed, backend: 'duckduckgo', degradedFrom: degraded() };
       }
-      failures.push('DuckDuckGo (no parseable results)');
+      failures.push(translate(locale, 'DuckDuckGo (no parseable results)'));
     } else {
-      failures.push(`DuckDuckGo (HTTP ${res.status})`);
+      failures.push(translate(locale, 'DuckDuckGo (HTTP {status})', { status: res.status }));
     }
   } catch (err) {
-    failures.push(`DuckDuckGo (${(err as Error).message.slice(0, 80)})`);
+    failures.push(
+      translate(locale, 'DuckDuckGo ({error})', { error: (err as Error).message.slice(0, 80) })
+    );
   }
 
   try {
@@ -541,7 +613,9 @@ export async function webSearch(query: string, limit = 4): Promise<WebSearchOutc
       degradedFrom: degraded(),
     };
   } catch (err) {
-    failures.push(`Wikipedia (${(err as Error).message.slice(0, 80)})`);
+    failures.push(
+      translate(locale, 'Wikipedia ({error})', { error: (err as Error).message.slice(0, 80) })
+    );
     return { results: [], backend: 'none', degradedFrom: degraded() };
   }
 }
@@ -549,7 +623,8 @@ export async function webSearch(query: string, limit = 4): Promise<WebSearchOutc
 export async function fetchUrlContent(
   rawUrl: string,
   maxChars = 3500,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<BackgroundDoc> {
   const res = await fetchPublicUrl(
     rawUrl,
@@ -558,14 +633,17 @@ export async function fetchUrlContent(
       Accept: 'text/html, text/plain, application/json',
       'Accept-Encoding': 'gzip, deflate, br',
     },
-    signal
+    signal,
+    locale
   );
 
   const finalUrl = res.url;
   const parsed = new URL(finalUrl);
 
   if (res.status < 200 || res.status >= 300) {
-    throw new Error(`HTTP ${res.status} fetching ${finalUrl}`);
+    throw new Error(
+      translate(locale, 'HTTP {status} fetching {url}', { status: res.status, url: finalUrl })
+    );
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -589,20 +667,21 @@ export async function fetchUrlContent(
   return {
     url: finalUrl,
     title,
-    content: mainText || 'No readable text extracted from page.',
+    content: mainText || translate(locale, 'No readable text extracted from page.'),
   };
 }
 
 export async function loadScenarioUrls(
   urls: string[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  locale: Locale = 'en'
 ): Promise<BackgroundDoc[]> {
   const cleanUrls = urls.map((u) => u.trim()).filter(Boolean).slice(0, 5);
   const docs: BackgroundDoc[] = [];
 
   for (const url of cleanUrls) {
     try {
-      const doc = await fetchUrlContent(url, 3000, signal);
+      const doc = await fetchUrlContent(url, 3000, signal, locale);
       docs.push(doc);
     } catch (err) {
       // A pause must not be reported as a failed reference fetch.
@@ -610,7 +689,9 @@ export async function loadScenarioUrls(
       docs.push({
         url,
         title: url,
-        content: `Failed to fetch reference URL: ${(err as Error).message}`,
+        content: translate(locale, 'Failed to fetch reference URL: {message}', {
+          message: (err as Error).message,
+        }),
       });
     }
   }
