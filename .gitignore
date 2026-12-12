@@ -1,0 +1,8 @@
+node_modules/
+.next/
+out/
+.env
+.env*.local
+data/debates/
+*.tsbuildinfo
+next-env.d.ts
