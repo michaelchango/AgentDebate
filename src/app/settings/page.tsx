@@ -24,6 +24,9 @@ interface ProfileDraft {
   provider: LLMProvider;
   baseUrl: string;
   defaultModel: string;
+  /** Empty means "not configured"; kept as text so a half-typed number is not lost. */
+  contextWindow: string;
+  maxOutputTokens: string;
   /** New key input; empty keeps whatever is stored. */
   apiKey: string;
   clearKey: boolean;
@@ -54,6 +57,8 @@ function toDraft(profile: PublicProfile): ProfileDraft {
     provider: profile.provider,
     baseUrl: profile.baseUrl || '',
     defaultModel: profile.defaultModel,
+    contextWindow: profile.contextWindow ? String(profile.contextWindow) : '',
+    maxOutputTokens: profile.maxOutputTokens ? String(profile.maxOutputTokens) : '',
     apiKey: '',
     clearKey: false,
     hasKey: profile.hasKey,
@@ -62,6 +67,14 @@ function toDraft(profile: PublicProfile): ProfileDraft {
     feedback: null,
     busy: null,
   };
+}
+
+/** Empty input means "not configured"; anything else must be a positive integer. */
+function parseTokenField(value: string): number | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? Math.round(parsed) : Number.NaN;
 }
 
 export default function SettingsPage() {
@@ -132,6 +145,8 @@ export default function SettingsPage() {
         provider: 'openai',
         baseUrl: '',
         defaultModel: 'gpt-4o-mini',
+        contextWindow: '',
+        maxOutputTokens: '',
         apiKey: '',
         clearKey: false,
         hasKey: false,
@@ -210,6 +225,8 @@ export default function SettingsPage() {
             provider: p.provider,
             baseUrl: p.provider === 'openai' ? p.baseUrl.trim() || undefined : undefined,
             defaultModel: p.defaultModel.trim(),
+            contextWindow: parseTokenField(p.contextWindow),
+            maxOutputTokens: parseTokenField(p.maxOutputTokens),
             apiKey: p.apiKey.trim() || undefined,
             clearKey: p.clearKey || undefined,
           })),
@@ -434,6 +451,27 @@ export default function SettingsPage() {
                         className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2"
                       />
                     )}
+
+                    <input
+                      type="number"
+                      min={1024}
+                      step={1}
+                      value={draft.contextWindow}
+                      onChange={(e) => updateProfile(draft.id, { contextWindow: e.target.value })}
+                      placeholder={t('Context length in tokens, e.g. 128000 (blank = no limit)')}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min={64}
+                      step={1}
+                      value={draft.maxOutputTokens}
+                      onChange={(e) =>
+                        updateProfile(draft.id, { maxOutputTokens: e.target.value })
+                      }
+                      placeholder={t('Max output in tokens, e.g. 4096 (blank = default)')}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
 
                     <input
                       type="password"

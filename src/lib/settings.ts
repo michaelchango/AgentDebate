@@ -22,6 +22,10 @@ export interface ModelProfile {
   baseUrl?: string;
   apiKey?: string;
   defaultModel: string;
+  /** Total context length of the model, in tokens. Used to trim the history sent to it. */
+  contextWindow?: number;
+  /** Output budget per call, in tokens. Overrides the built-in per-call defaults. */
+  maxOutputTokens?: number;
 }
 
 export type SearchProvider = 'auto' | 'tavily' | 'serper' | 'duckduckgo';
@@ -57,6 +61,15 @@ export function buildSettingsInputSchema(locale: Locale = 'en') {
     .regex(/^https?:\/\/\S+$/i, t('Base URL must start with http:// or https://'))
     .optional();
 
+  // 留空表示沿用内置默认值，因此两个字段都是可选的。
+  const optionalTokens = (min: number, max: number, label: string) =>
+    z
+      .number()
+      .int(t('{label} must be a whole number of tokens', { label }))
+      .min(min, t('{label} must be at least {min}', { label, min }))
+      .max(max, t('{label} must be at most {max}', { label, max }))
+      .optional();
+
   const ProfileInputSchema = z.object({
     id: z
       .string()
@@ -69,6 +82,8 @@ export function buildSettingsInputSchema(locale: Locale = 'en') {
     provider: z.enum(PROVIDERS),
     baseUrl: baseUrlSchema,
     defaultModel: z.string().trim().min(1, t('Default model is required')).max(120),
+    contextWindow: optionalTokens(1024, 2_000_000, t('Context length')),
+    maxOutputTokens: optionalTokens(64, 200_000, t('Max output')),
     /** A non-empty value replaces the stored key. */
     apiKey: optionalText(400),
     /** Removes the stored key. */
@@ -108,6 +123,20 @@ export function buildSettingsInputSchema(locale: Locale = 'en') {
             }),
           });
         }
+
+        if (
+          profile.contextWindow &&
+          profile.maxOutputTokens &&
+          profile.maxOutputTokens >= profile.contextWindow
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['profiles'],
+            message: t('Profile "{name}": max output must be smaller than the context length.', {
+              name: profile.name,
+            }),
+          });
+        }
       }
 
       for (const [field, id] of [
@@ -140,6 +169,9 @@ const StoredSchema = z.object({
         baseUrl: z.string().optional(),
         apiKey: z.string().optional(),
         defaultModel: z.string(),
+        // 老配置没有这两个字段：缺省即沿用内置默认值。
+        contextWindow: z.number().optional(),
+        maxOutputTokens: z.number().optional(),
       })
     )
     .catch([]),
@@ -240,6 +272,8 @@ export async function saveSettings(input: SettingsInput): Promise<AppSettings> {
       provider: profile.provider,
       baseUrl: profile.baseUrl || undefined,
       defaultModel: profile.defaultModel,
+      contextWindow: profile.contextWindow,
+      maxOutputTokens: profile.maxOutputTokens,
       apiKey: mergeSecret(old?.apiKey, profile),
     };
   });
@@ -270,6 +304,8 @@ export interface PublicProfile {
   provider: LLMProvider;
   baseUrl?: string;
   defaultModel: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
   hasKey: boolean;
   maskedKey: string;
 }
@@ -302,6 +338,8 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
       provider: profile.provider,
       baseUrl: profile.baseUrl,
       defaultModel: profile.defaultModel,
+      contextWindow: profile.contextWindow,
+      maxOutputTokens: profile.maxOutputTokens,
       hasKey: Boolean(profile.apiKey),
       maskedKey: maskSecret(profile.apiKey),
     })),

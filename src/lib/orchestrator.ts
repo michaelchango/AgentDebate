@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import { extractMessageContent } from './stance';
 import { translate, type Locale } from './i18n';
-import { generateJson, generateText, getAuxModelConfig, type LLMMessage } from './llm';
+import {
+  estimateTokens,
+  generateJson,
+  generateText,
+  getAuxModelConfig,
+  resolveModelLimits,
+  type LLMMessage,
+} from './llm';
 import { normalizeOutcome } from './outcome';
 import { fetchUrlContent, loadScenarioUrls, webSearch } from './research';
 import { getDebate, updateDebate } from './storage';
@@ -223,19 +230,21 @@ function getLanguageInstruction(session: DebateSession): string {
 
 /**
  * Renders the tail of the transcript, dropping the oldest messages once the
- * character budget is exhausted so a long debate cannot overflow the context
- * window. The caller is told how much was left out.
+ * character or token budget is exhausted so a long debate cannot overflow the
+ * context window. The caller is told how much was left out.
  */
 function formatRecentTranscript(
   session: DebateSession,
   limit = 10,
-  maxChars = 12_000
+  maxChars = 12_000,
+  maxTokens?: number
 ): string {
   const recent = session.messages.slice(-limit);
   if (recent.length === 0) return '(No messages yet. This is the opening turn.)';
 
   const lines: string[] = [];
   let used = 0;
+  let usedTokens = 0;
 
   for (let i = recent.length - 1; i >= 0; i--) {
     const m = recent[i];
@@ -246,9 +255,23 @@ function formatRecentTranscript(
             m.senderType === 'user' ? 'Human Participant' : m.senderRole || 'Agent'
           })]: ${m.content}`;
 
+    const lineTokens = maxTokens === undefined ? 0 : estimateTokens(line);
+    if (maxTokens !== undefined && usedTokens + lineTokens > maxTokens) {
+      if (lines.length === 0) {
+        // The newest message alone can be bigger than the whole budget of the
+        // transcript. Sending it anyway would push the request past the
+        // context window, so it is cut to what still fits.
+        const fitted = truncateToTokens(line, maxTokens);
+        if (fitted) {
+          lines.push(fitted);
+        }
+      }
+      break;
+    }
     if (lines.length > 0 && used + line.length > maxChars) break;
     lines.push(line);
     used += line.length;
+    usedTokens += lineTokens;
   }
 
   lines.reverse();
@@ -256,6 +279,49 @@ function formatRecentTranscript(
   const prefix =
     omitted > 0 ? `(…${omitted} earlier message(s) omitted to fit the context window…)\n` : '';
   return prefix + lines.join('\n');
+}
+
+/**
+ * Cuts a line down to the token budget that is left, so that a single
+ * oversized message cannot push the request past the context window.
+ */
+function truncateToTokens(line: string, maxTokens: number): string {
+  if (maxTokens <= 0) return '';
+  if (estimateTokens(line) <= maxTokens) return line;
+
+  let used = 0;
+  let cut = 0;
+  for (let i = 0; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    const cost =
+      (code >= 0x3000 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef) ? 1.5 : 0.25;
+    if (used + cost > maxTokens) break;
+    used += cost;
+    cut = i + 1;
+  }
+  return cut > 0 ? `${line.slice(0, cut)}…` : '';
+}
+
+/**
+ * Token budget left for the transcript once the fixed part of the prompt and
+ * the output reserve are taken out of the model's context length. Returns
+ * undefined when the profile does not declare a context length, so the fixed
+ * character cap keeps applying.
+ */
+function transcriptTokenBudget(
+  modelConfig: AgentModelConfig | undefined,
+  fixedPrompt: string,
+  reservedOutput: number
+): number | undefined {
+  const { contextWindow, maxOutputTokens } = resolveModelLimits(modelConfig);
+  if (!contextWindow) return undefined;
+  // The budget the request really carries is the profile's own, when it sets
+  // one: the per-call default is only the fallback. Reserving the smaller of
+  // the two would let the prompt overflow the context window.
+  const reserve = maxOutputTokens ?? reservedOutput;
+  // A floor here would push the request past the context window, so an
+  // exhausted budget really means "no transcript at all".
+  return Math.max(0, contextWindow - reserve - estimateTokens(fixedPrompt) - 200);
 }
 
 function formatBackgroundContext(session: DebateSession): string {
@@ -319,23 +385,14 @@ async function selectNextSpeaker(
   const eligibleAgents =
     agents.length > 1 ? agents.filter((a) => a.id !== lastAgentMsg?.senderId) : agents;
 
-  const spec: LLMCallSpec = {
-    signal,
-    temperature: 0.2,
-    maxTokens: 280,
-    messages: [
-      {
-        role: 'system',
-        content: `You are the neutral Moderator of a group debate. ${getLanguageInstruction(session)}
+  const auxConfig = getAuxModelConfig();
+  const moderatorSystem = `You are the neutral Moderator of a group debate. ${getLanguageInstruction(session)}
 Return ONLY valid JSON with keys:
 - "shouldConclude": boolean (true ONLY if at least 4 turns have passed AND either all agents converged within ~${session.scenario.consensusThreshold} stance points with shared agreement, OR the group is clearly deadlocked repeating the same points)
 - "concludeReason": string (brief reason if shouldConclude is true)
 - "nextAgentId": string (must be one of the eligible agent IDs)
-- "moderatorNote": string (short 1-line reason for choosing this speaker or concluding)`,
-      },
-      {
-        role: 'user',
-        content: `Topic: ${session.scenario.topic}
+- "moderatorNote": string (short 1-line reason for choosing this speaker or concluding)`;
+  const moderatorUser = `Topic: ${session.scenario.topic}
 Goal: ${session.scenario.goal}
 Turn: ${session.currentTurn} / ${session.scenario.maxTurns}
 Current Stance Spread: ${spreadInfo.spread} points (threshold: ${session.scenario.consensusThreshold})
@@ -349,16 +406,32 @@ ${agents
   .join('\n')}
 
 Eligible next speaker IDs (excluding immediate previous speaker): ${eligibleAgents
-  .map((a) => `${a.id} (${a.name})`)
-  .join(', ')}
+    .map((a) => `${a.id} (${a.name})`)
+    .join(', ')}
 
 Recent chat:
-${formatRecentTranscript(session, 8)}`,
+`;
+
+  const spec: LLMCallSpec = {
+    signal,
+    temperature: 0.2,
+    maxTokens: 280,
+    messages: [
+      { role: 'system', content: moderatorSystem },
+      {
+        role: 'user',
+        content:
+          moderatorUser +
+          formatRecentTranscript(
+            session,
+            8,
+            12_000,
+            transcriptTokenBudget(auxConfig, moderatorSystem + moderatorUser, 280)
+          ),
       },
     ],
   };
 
-  const auxConfig = getAuxModelConfig();
   const candidates: LLMFallbackCandidate[] = auxConfig
     ? [
         { label: 'aux model', modelConfig: auxConfig },
@@ -425,31 +498,38 @@ async function planAgentResearch(
   signal: AbortSignal,
   locale: Locale = 'en'
 ): Promise<ResearchPlan> {
+  const auxConfig = getAuxModelConfig();
+  const planSystem = `You are ${agent.name} (${agent.role}). Decide quickly if you need to look up external facts/data before replying in the group chat.
+Return ONLY JSON: {"tool": "none" | "web_search" | "fetch_url", "queryOrUrl": "..."}.
+Use "web_search" when citing real-world benchmarks, stats, laws, pricing, or recent events would strengthen or test an argument. Use "fetch_url" only for a specific URL mentioned in chat or background. Otherwise return "none".`;
+  const planUser = `Topic: ${session.scenario.topic}
+Your current stance (${latestStance.score}/100): ${latestStance.thesis}
+Already researched in this session: ${
+    session.researchLog.slice(-5).map((r) => r.queryOrUrl).join(' | ') || 'None'
+  }
+Recent chat:
+`;
+
   const spec: LLMCallSpec = {
     signal,
     temperature: 0.2,
     maxTokens: 160,
     messages: [
-      {
-        role: 'system',
-        content: `You are ${agent.name} (${agent.role}). Decide quickly if you need to look up external facts/data before replying in the group chat.
-Return ONLY JSON: {"tool": "none" | "web_search" | "fetch_url", "queryOrUrl": "..."}.
-Use "web_search" when citing real-world benchmarks, stats, laws, pricing, or recent events would strengthen or test an argument. Use "fetch_url" only for a specific URL mentioned in chat or background. Otherwise return "none".`,
-      },
+      { role: 'system', content: planSystem },
       {
         role: 'user',
-        content: `Topic: ${session.scenario.topic}
-Your current stance (${latestStance.score}/100): ${latestStance.thesis}
-Already researched in this session: ${
-          session.researchLog.slice(-5).map((r) => r.queryOrUrl).join(' | ') || 'None'
-        }
-Recent chat:
-${formatRecentTranscript(session, 5)}`,
+        content:
+          planUser +
+          formatRecentTranscript(
+            session,
+            5,
+            12_000,
+            transcriptTokenBudget(auxConfig || agent.modelConfig, planSystem + planUser, 160)
+          ),
       },
     ],
   };
 
-  const auxConfig = getAuxModelConfig();
   const candidates: LLMFallbackCandidate[] = [];
   if (auxConfig) candidates.push({ label: 'aux model', modelConfig: auxConfig });
   if (agent.modelConfig) candidates.push({ label: 'agent model', modelConfig: agent.modelConfig });
@@ -540,16 +620,7 @@ export async function generateDebateOutcome(
   const spreadInfo = computeStanceSpread(session);
   const autoConsensus = spreadInfo.spread <= session.scenario.consensusThreshold;
 
-  const synthesize = () =>
-    generateJson<unknown>({
-    signal,
-    locale,
-    temperature: 0.3,
-    maxTokens: 3000,
-    messages: [
-      {
-        role: 'system',
-        content: `You are an expert Synthesis Analyst concluding a multi-agent group debate. ${getLanguageInstruction(session)}
+  const outcomeSystem = `You are an expert Synthesis Analyst concluding a multi-agent group debate. ${getLanguageInstruction(session)}
 Analyze the group chat transcript, stance shifts, and external research.
 Return ONLY valid JSON matching this exact structure:
 {
@@ -570,11 +641,8 @@ Return ONLY valid JSON matching this exact structure:
     { "claim": "verified finding used in debate", "sourceTitle": "Title", "sourceUrl": "https://..." }
   ],
   "nextSteps": ["concrete action 1", "concrete action 2"]
-}`,
-      },
-      {
-        role: 'user',
-        content: `Topic: ${session.scenario.topic}
+}`;
+  const outcomeUser = `Topic: ${session.scenario.topic}
 Goal: ${session.scenario.goal}
 Final Stance Spread: ${spreadInfo.spread} points (min ${spreadInfo.min}, max ${spreadInfo.max}, consensus threshold ${session.scenario.consensusThreshold}, heuristicConsensus=${autoConsensus})
 
@@ -601,9 +669,28 @@ ${
 }
 
 Group Chat Transcript (most recent messages):
-${formatRecentTranscript(session, 200, 24_000)}`,
-      },
-    ],
+`;
+
+  const synthesize = () =>
+    generateJson<unknown>({
+      signal,
+      locale,
+      temperature: 0.3,
+      maxTokens: 3000,
+      messages: [
+        { role: 'system', content: outcomeSystem },
+        {
+          role: 'user',
+          content:
+            outcomeUser +
+            formatRecentTranscript(
+              session,
+              200,
+              24_000,
+              transcriptTokenBudget(undefined, outcomeSystem + outcomeUser, 3000)
+            ),
+        },
+      ],
     });
 
   let raw: unknown;
@@ -660,6 +747,10 @@ export async function runDebateLoop(
   // Tracks the reply currently being streamed so an interrupted turn can still
   // persist whatever the model already produced.
   let pendingStream: PendingStream | null = null;
+
+  // A single failed turn must not end the discussion, but two in a row mean the
+  // model is unusable and further turns would only burn the budget.
+  let consecutiveTurnFailures = 0;
 
   const persistPartialReply = async (): Promise<void> => {
     const partial = pendingStream?.raw.trim();
@@ -988,16 +1079,7 @@ export async function runDebateLoop(
             .join('\n')}`
         : '';
 
-      const rawOutput = await generateText({
-        modelConfig: agent.modelConfig,
-        signal: run.abortController.signal,
-        locale,
-        temperature: 0.7,
-        maxTokens: 900,
-        messages: [
-          {
-            role: 'system',
-            content: `You are ${agent.name}, ${agent.role}, participating in a lively WeChat-style group debate.
+      const agentSystem = `You are ${agent.name}, ${agent.role}, participating in a lively WeChat-style group debate.
 Persona: ${agent.persona}
 ${getLanguageInstruction(session)}
 
@@ -1007,11 +1089,8 @@ Rules:
 3. If citing research, include concise markdown links like [Source Title](https://...).
 4. Do NOT output JSON inside the main message.
 5. After your message, on a new line at the VERY END, append your updated stance metadata in this exact format:
-<<<STANCE>>>{"score": <integer -100 to 100>, "thesis": "<1 concise sentence of your current view>", "shiftReason": "<short reason why your score changed or held steady>"}<<<END_STANCE>>>`,
-          },
-          {
-            role: 'user',
-            content: `Topic: ${session.scenario.topic}
+<<<STANCE>>>{"score": <integer -100 to 100>, "thesis": "<1 concise sentence of your current view>", "shiftReason": "<short reason why your score changed or held steady>"}<<<END_STANCE>>>`;
+      const agentUser = `Topic: ${session.scenario.topic}
 Goal: ${session.scenario.goal}
 ${formatBackgroundContext(session)}
 
@@ -1021,25 +1100,101 @@ Moderator note: ${selection.moderatorNote}
 ${researchContext}
 
 Recent Group Chat:
-${formatRecentTranscript(session, 10)}`,
+`;
+
+      let rawOutput: string;
+      try {
+        rawOutput = await generateText({
+          modelConfig: agent.modelConfig,
+          signal: run.abortController.signal,
+          locale,
+          temperature: 0.7,
+          maxTokens: 900,
+          messages: [
+            { role: 'system', content: agentSystem },
+            {
+              role: 'user',
+              content:
+                agentUser +
+                formatRecentTranscript(
+                  session,
+                  10,
+                  12_000,
+                  transcriptTokenBudget(agent.modelConfig, agentSystem + agentUser, 900)
+                ),
+            },
+          ],
+          onDelta: (delta) => {
+            streamedRaw += delta;
+            if (pendingStream) pendingStream.raw = streamedRaw;
+            const safeEnd = computeStreamSafeEnd(streamedRaw);
+            if (safeEnd > emittedLength) {
+              const chunk = streamedRaw.slice(emittedLength, safeEnd);
+              emittedLength = safeEnd;
+              emit({
+                type: 'message_delta',
+                messageId: streamMsgId,
+                agentId: agent.id,
+                delta: chunk,
+              });
+            }
           },
-        ],
-        onDelta: (delta) => {
-          streamedRaw += delta;
-          if (pendingStream) pendingStream.raw = streamedRaw;
-          const safeEnd = computeStreamSafeEnd(streamedRaw);
-          if (safeEnd > emittedLength) {
-            const chunk = streamedRaw.slice(emittedLength, safeEnd);
-            emittedLength = safeEnd;
-            emit({
-              type: 'message_delta',
-              messageId: streamMsgId,
-              agentId: agent.id,
-              delta: chunk,
-            });
-          }
-        },
-      });
+        });
+      } catch (err) {
+        // A pause or a deleted session is not a failed turn: the outer handler
+        // winds the debate down.
+        if (
+          err instanceof SessionDeletedError ||
+          run.paused ||
+          run.abortController.signal.aborted ||
+          (err as Error).name === 'AbortError'
+        ) {
+          throw err;
+        }
+
+        // One model hiccup must not end the discussion. Whatever was already
+        // streamed is kept, the failure is shown in the chat, and the turn is
+        // spent so the loop cannot retry the same broken call forever.
+        await persistPartialReply();
+        pendingStream = null;
+
+        const reason = (err as Error).message || translate(locale, 'unknown error');
+        const failureWarning = translate(locale, '{name} could not reply this turn — {error}', {
+          name: agent.name,
+          error: reason.slice(0, 200),
+        });
+        turnWarnings.push(failureWarning);
+        emit({ type: 'warning', message: failureWarning });
+
+        const failureNotice: ChatMessage = {
+          id: crypto.randomUUID(),
+          turn: nextTurn,
+          senderType: 'system',
+          senderId: 'moderator',
+          senderName: 'Moderator',
+          content: translate(locale, '{name} could not reply this turn — {error}', {
+            name: agent.name,
+            error: reason.slice(0, 200),
+          }),
+          systemKind: 'status',
+          timestamp: new Date().toISOString(),
+        };
+
+        const afterFailure = await updateDebate(sessionId, (latest) => {
+          latest.currentTurn = nextTurn;
+          latest.messages.push(failureNotice);
+          latest.lastWarning = turnWarnings.length ? turnWarnings.join(' · ') : undefined;
+        });
+        if (!afterFailure) throw new SessionDeletedError();
+        session = afterFailure;
+        emit({ type: 'message_created', message: failureNotice });
+
+        consecutiveTurnFailures += 1;
+        if (consecutiveTurnFailures >= 2) throw err;
+        continue;
+      }
+
+      consecutiveTurnFailures = 0;
 
       if (run.paused || run.abortController.signal.aborted) break;
 

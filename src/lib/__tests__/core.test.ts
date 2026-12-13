@@ -13,7 +13,7 @@ import {
   extractMentions,
   parseAgentStreamOutput,
 } from '../orchestrator';
-import { getAuxModelStatus, getProviderStatus, resolveProvider } from '../llm';
+import { estimateTokens, getAuxModelStatus, getProviderStatus, resolveProvider } from '../llm';
 import {
   getSettings,
   resolveSearchConfig,
@@ -110,6 +110,14 @@ describe('orchestrator helpers', () => {
     createdAt: '2026-12-11T00:00:00.000Z',
     updatedAt: '2026-12-11T00:00:00.000Z',
   };
+
+  it('estimates tokens for latin and CJK text', () => {
+    expect(estimateTokens('')).toBe(0);
+    // Four latin characters are about one token.
+    expect(estimateTokens('a'.repeat(400))).toBe(100);
+    // A CJK character costs about one and a half tokens.
+    expect(estimateTokens('\u4e2d'.repeat(100))).toBe(150);
+  });
 
   it('clamps scores to [-100, 100]', () => {
     expect(clampScore(150)).toBe(100);

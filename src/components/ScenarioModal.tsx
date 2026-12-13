@@ -503,6 +503,9 @@ export function ScenarioModal({ open, onClose, onCreated }: ScenarioModalProps) 
                                   // The endpoint and the key live in the profile now.
                                   provider: undefined,
                                   baseUrl: undefined,
+                                  // The model name belongs to the endpoint that
+                                  // was just replaced, so it cannot be kept.
+                                  model: undefined,
                                 },
                               })
                             }

@@ -50,9 +50,6 @@ const ZH: Record<string, string> = {
   'Delete debate': '删除辩论',
   'Group Chat': '群聊',
   Dashboard: '看板',
-  'No model is configured. Add a model profile in': '尚未配置模型。请在',
-  ', or copy .env.example to .env.local and set OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY (or point OPENAI_BASE_URL to local Ollama).':
-    '中添加模型档案，或把 .env.example 复制为 .env.local 并设置 OPENAI_API_KEY、GEMINI_API_KEY 或 ANTHROPIC_API_KEY（也可以把 OPENAI_BASE_URL 指向本地 Ollama）。',
   'Welcome to AgentDebate': '欢迎使用 AgentDebate',
   'Spin up a lightweight WeChat-style group discussion where AI personas debate, research live web sources, shift their stances dynamically, and synthesize a clear consensus or conflict map.':
     '快速开启一场微信群聊式的轻量讨论：多个 AI 人设互相辩论、实时联网检索、动态调整立场，并最终形成清晰的共识或分歧图谱。',
@@ -83,6 +80,18 @@ const ZH: Record<string, string> = {
   'Turn {current}/{max}': '第 {current}/{max} 轮',
   'Toggle Scenario Brief': '展开/收起议题简介',
   Brief: '简介',
+  Agents: '成员',
+  Setup: '配置',
+  'View and edit the topic, goal and turn settings': '查看并修改议题、目标与轮数设置',
+  'Discussion setup': '讨论配置',
+  'Changes apply from the next turn.': '修改从下一轮发言开始生效。',
+  'Failed to update the discussion setup': '更新讨论配置失败',
+  'View and edit the agents of this discussion': '查看并修改本次讨论的 Agent 配置',
+  'Changes apply from the next turn. The stance score and the agent list are fixed. Renaming an agent changes how @mentions are matched.':
+    '修改从下一轮发言开始生效；立场分值与成员数量不可更改。给 Agent 改名会改变 @提及 的匹配方式。',
+  'Save changes': '保存修改',
+  'Failed to update agents': '更新 Agent 配置失败',
+  Avatar: '头像',
   Pause: '暂停',
   'Start Debate': '开始辩论',
   Resume: '恢复',
@@ -192,6 +201,10 @@ const ZH: Record<string, string> = {
   'No profile yet. Add one to configure your first key, or keep using the environment variables from .env.local.':
     '还没有任何档案。新增一个来配置第一个密钥，或继续使用 .env.local 中的环境变量。',
   'Profile name, e.g. OpenAI / DeepSeek / local Ollama': '档案名称，例如 OpenAI / DeepSeek / 本地 Ollama',
+  'Context length in tokens, e.g. 128000 (blank = no limit)':
+    '上下文长度（token），例如 128000（留空 = 不限制）',
+  'Max output in tokens, e.g. 4096 (blank = default)':
+    '最大输出（token），例如 4096（留空 = 使用默认值）',
   'Delete profile': '删除档案',
   'Default model': '默认模型',
   'Default model, e.g. gpt-4o-mini': '默认模型，例如 gpt-4o-mini',
@@ -252,21 +265,27 @@ const ZH: Record<string, string> = {
     '未配置检索 API 密钥：联网检索会退回免密钥的 DuckDuckGo/Wikipedia 抓取，稳定性较差。可在设置中添加 Tavily 或 Serper 密钥，或设置 TAVILY_API_KEY / SERPER_API_KEY。',
   'A {backend} search backend is selected but no API key is configured, so research falls back to DuckDuckGo.':
     '已选择 {backend} 检索后端但没有配置 API 密钥，检索会退回 DuckDuckGo。',
-  'No model is configured: add a model profile in Settings, or set OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY in .env.local.':
-    '尚未配置模型：请在设置中添加模型档案，或在 .env.local 中设置 OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY。',
+  'No model is configured.': '尚未配置模型。',
+  'Add a model profile in Settings': '请在设置中添加模型档案',
   'The default model profile "{id}" no longer exists, so calls fall back to the environment configuration.':
     '默认模型档案“{id}”已不存在，调用会回退到环境变量配置。',
 
   // 服务端：模型调用错误
-  'No API key is available for this endpoint. Set OPENAI_API_KEY in .env.local, or point OPENAI_BASE_URL at a local Ollama/vLLM server. A custom per-agent or aux base URL only works for local endpoints, because the server never forwards your key to a third-party host.':
-    '该接口没有可用的 API 密钥。请在 .env.local 中设置 OPENAI_API_KEY，或把 OPENAI_BASE_URL 指向本地 Ollama/vLLM 服务。自定义的 Agent 或辅助接口地址仅支持本地端点，服务器不会把你的密钥转发给第三方主机。',
+  'No API key is available for this endpoint. Add a model profile with a key in Settings, or point the endpoint at a local Ollama/vLLM server. A custom per-agent or aux base URL only works for local endpoints, because the server never forwards your key to a third-party host.':
+    '该接口没有可用的 API 密钥。请在设置中添加模型档案并填写密钥，或把接口地址指向本地 Ollama/vLLM 服务。自定义的 Agent 或辅助接口地址仅支持本地端点，服务器不会把你的密钥转发给第三方主机。',
   'OpenAI-compatible API error ({status}): {detail}': 'OpenAI 兼容接口报错（{status}）：{detail}',
+  'The endpoint rejected the API key (401): {detail}. Check the key of the model profile used by this call in Settings.':
+    '接口拒绝了 API 密钥（401）：{detail}。请在设置中检查本次调用所用模型档案的密钥。',
   'GEMINI_API_KEY is not configured in .env.local.': '未在 .env.local 中配置 GEMINI_API_KEY。',
   'Gemini API error ({status}): {detail}': 'Gemini 接口报错（{status}）：{detail}',
   'ANTHROPIC_API_KEY is not configured in .env.local.': '未在 .env.local 中配置 ANTHROPIC_API_KEY。',
   'Anthropic API error ({status}): {detail}': 'Anthropic 接口报错（{status}）：{detail}',
   'Endpoint error ({status}): {detail}': '接口报错（{status}）：{detail}',
   'LLM request timed out after {ms}ms': '模型请求超时（{ms} 毫秒）',
+  'The model "{model}" used its whole output budget ({tokens} tokens) without producing a reply. Raise "Max output" for this profile in Settings, or pick a model that does not spend its budget on reasoning.':
+    '模型“{model}”用完了全部输出预算（{tokens} token）却没有产出任何回复。请在设置中调大该档案的“最大输出”，或换用不会把预算花在推理上的模型。',
+  'The model "{model}" did not answer within its output budget ({tokens} tokens), and the retry with a bigger budget failed as well: {error}. Raise "Max output" for this profile in Settings, or pick a model that does not spend its budget on reasoning.':
+    '模型“{model}”在输出预算（{tokens} token）内没有给出回复，加大预算重试也失败了：{error}。请在设置中调大该档案的“最大输出”，或换用不会把预算花在推理上的模型。',
 
   // 服务端：设置页测试连接
   'Invalid request': '请求无效',
@@ -281,6 +300,13 @@ const ZH: Record<string, string> = {
   'Profile "{name}": a base URL only applies to OpenAI-compatible profiles.':
     '档案“{name}”：接口地址仅适用于 OpenAI 兼容档案。',
   '{field} refers to an unknown profile "{id}".': '{field} 指向了不存在的档案“{id}”。',
+  'Context length': '上下文长度',
+  'Max output': '最大输出',
+  '{label} must be a whole number of tokens': '{label} 必须是整数 token',
+  '{label} must be at least {min}': '{label} 不能小于 {min}',
+  '{label} must be at most {max}': '{label} 不能大于 {max}',
+  'Profile "{name}": max output must be smaller than the context length.':
+    '档案“{name}”：最大输出必须小于上下文长度。',
 
   // 服务端：接口错误
   'Debate session not found': '找不到该辩论会话',
@@ -299,6 +325,8 @@ const ZH: Record<string, string> = {
   'Reference URLs must start with http:// or https://': '参考链接必须以 http:// 或 https:// 开头',
   'Duplicate agent id "{id}"': 'Agent id“{id}”重复',
   'Duplicate agent name "{name}"': 'Agent 名称“{name}”重复',
+  'Agents can be edited but not added or removed. Unknown agent: "{id}".':
+    '只能修改 Agent，不能新增或删除。未知的 Agent：“{id}”。',
 
   // 服务端：辩论引擎
   'Discussion created: "{title}" · {count} participants': '讨论已创建：“{title}” · {count} 位参与者',
@@ -323,6 +351,7 @@ const ZH: Record<string, string> = {
   '{name} searched "{query}" ({count} results)': '{name} 搜索了“{query}”（{count} 条结果）',
   '{name} returned an empty reply; the turn was recorded without a message.':
     '{name} 返回了空回复；本轮已记录但没有消息。',
+  '{name} could not reply this turn — {error}': '{name} 本轮发言失败 —— {error}',
   '{name} stayed silent this turn (the model returned an empty reply).':
     '{name} 本轮保持沉默（模型返回了空回复）。',
   '{name} shifted stance {from} → {to} ({delta}): {reason}':

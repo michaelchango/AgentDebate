@@ -11,9 +11,13 @@ import {
   Info,
   Loader2,
   BookOpen,
+  Users,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { AgentConfig, ChatMessage, DebateSession } from '@/lib/types';
+import { AgentConfigModal } from './AgentConfigModal';
 import { useI18n } from './I18nProvider';
+import { ScenarioConfigModal } from './ScenarioConfigModal';
 
 interface StreamingDraft {
   messageId: string;
@@ -32,6 +36,7 @@ interface WeChatPanelProps {
   onConclude: () => void;
   onSendUserMessage: (content: string) => Promise<void>;
   onJumpToResearch: () => void;
+  onSessionUpdated: (session: DebateSession) => void;
 }
 
 /**
@@ -118,11 +123,14 @@ export function WeChatPanel({
   onConclude,
   onSendUserMessage,
   onJumpToResearch,
+  onSessionUpdated,
 }: WeChatPanelProps) {
   const { t } = useI18n();
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [showBrief, setShowBrief] = useState(false);
+  const [showAgents, setShowAgents] = useState(false);
+  const [showSetup, setShowSetup] = useState(false);
   const [stickToBottom, setStickToBottom] = useState(true);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +236,34 @@ export function WeChatPanel({
             >
               <Info className="h-3.5 w-3.5" />
               {t('Brief')}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSetup(true)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showSetup
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title={t('View and edit the topic, goal and turn settings')}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {t('Setup')}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAgents(true)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showAgents
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title={t('View and edit the agents of this discussion')}
+            >
+              <Users className="h-3.5 w-3.5" />
+              {t('Agents')}
             </button>
 
             {isRunning ? (
@@ -483,6 +519,20 @@ export function WeChatPanel({
           </button>
         </form>
       </div>
+
+      <AgentConfigModal
+        open={showAgents}
+        session={session}
+        onClose={() => setShowAgents(false)}
+        onSaved={onSessionUpdated}
+      />
+
+      <ScenarioConfigModal
+        open={showSetup}
+        session={session}
+        onClose={() => setShowSetup(false)}
+        onSaved={onSessionUpdated}
+      />
     </div>
   );
 }

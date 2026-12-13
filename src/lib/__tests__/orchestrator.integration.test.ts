@@ -33,6 +33,12 @@ interface StubOptions {
   refuseOutcome?: boolean;
   /** Accept the synthesis request and then never answer it. */
   hangSynthesis?: boolean;
+  /** Refuse requests whose prompt plus output would not fit this window. */
+  contextWindow?: number;
+  /** The output budget the profile configures. */
+  maxOutputTokens?: number;
+  /** Answer the agent call with an empty reply that was cut off, then refuse the retry. */
+  emptyThenReject?: boolean;
 }
 
 interface Stub {
@@ -53,6 +59,7 @@ async function startStub(options: StubOptions = {}): Promise<Stub> {
   const failModels = new Set(options.failModels ?? []);
   const failPrompts = options.failPrompts ?? [];
   const calls: { model: string; kind: string }[] = [];
+  let agentCalls = 0;
 
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -61,6 +68,7 @@ async function startStub(options: StubOptions = {}): Promise<Stub> {
     let payload: {
       model?: string;
       stream?: boolean;
+      max_tokens?: number;
       messages?: { content?: string }[];
     };
     try {
@@ -91,6 +99,51 @@ async function startStub(options: StubOptions = {}): Promise<Stub> {
     if (options.hangSynthesis && kind === 'outcome') {
       // Headers only: the request hangs until the client aborts it.
       res.writeHead(200, { 'Content-Type': 'application/json' });
+      return;
+    }
+
+    if (options.contextWindow) {
+      // Behave like a provider that refuses a request that does not fit.
+      const prompt = (payload.messages || []).map((m) => m.content || '').join('\n');
+      const promptTokens = Math.ceil(prompt.length / 4);
+      const maxTokens = Number(payload.max_tokens || 0);
+      if (promptTokens + maxTokens > options.contextWindow) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: {
+              message: `This model's maximum context length is ${options.contextWindow} tokens, however you requested ${promptTokens + maxTokens} tokens.`,
+            },
+          })
+        );
+        return;
+      }
+    }
+
+    if (options.emptyThenReject && kind === 'agent') {
+      agentCalls += 1;
+      if (agentCalls === 1) {
+        // An empty answer that ran out of the output budget.
+        if (payload.stream) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            'data: ' +
+              JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] }) +
+              '\n\n'
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+        } else {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({ choices: [{ message: { content: '' }, finish_reason: 'length' }] })
+          );
+        }
+        return;
+      }
+      // The retry with a bigger budget is refused by the provider.
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'max_tokens is too large: 16384' } }));
       return;
     }
 
@@ -235,6 +288,30 @@ async function setup(
   process.env.OPENAI_BASE_URL = stub.baseUrl;
   process.env.OPENAI_API_KEY = 'stub-key';
   process.env.OPENAI_MODEL = 'default-model';
+
+  if (stubOptions.contextWindow) {
+    // A profile with a small window: the calls have to be trimmed to fit it.
+    await fs.writeFile(
+      process.env.AGENT_DEBATE_SETTINGS_FILE,
+      JSON.stringify({
+        profiles: [
+          {
+            id: 'p1',
+            name: 'Small window',
+            provider: 'openai',
+            baseUrl: stub.baseUrl,
+            apiKey: 'stub-key',
+            defaultModel: 'stub-model',
+            contextWindow: stubOptions.contextWindow,
+            maxOutputTokens: stubOptions.maxOutputTokens ?? 3000,
+          },
+        ],
+        defaultProfileId: 'p1',
+        search: { provider: 'auto' },
+      }),
+      'utf-8'
+    );
+  }
 
   await saveDebate(makeSession(id, agentModel));
   return { stub, dir };
@@ -461,5 +538,54 @@ describe('debate engine integration', () => {
     // Pausing must win: no degraded report, and the debate is not marked done.
     expect(session?.outcome).toBeUndefined();
     expect(session?.status).toBe('paused');
+  }, 30000);
+
+  it('fits every request into the context window of the profile', async () => {
+    await setup(
+      'it-context-window',
+      { contextWindow: 4096, maxOutputTokens: 3000 },
+      'agent-model'
+    );
+
+    // The agents use the profile, and the transcript is long enough that the
+    // trimming decides what fits into the window.
+    await updateDebate('it-context-window', (session) => {
+      for (const agent of session.agents) {
+        agent.modelConfig = { profileId: 'p1' };
+      }
+      for (let i = 0; i < 6; i++) {
+        session.messages.push({
+          id: 'long-' + i,
+          turn: i,
+          senderType: 'user',
+          senderId: 'user',
+          senderName: 'You',
+          content: 'x'.repeat(3000),
+          timestamp: new Date().toISOString(),
+        });
+      }
+    });
+
+    const events: SSEEvent[] = [];
+    await runDebateLoop('it-context-window', (e) => events.push(e));
+
+    const session = await getDebate('it-context-window');
+    const agentReplies = session?.messages.filter((m) => m.senderType === 'agent').length ?? 0;
+    // Every call has to fit: a rejected request would leave no reply at all.
+    expect(agentReplies).toBeGreaterThan(0);
+    expect(session?.lastError).toBeUndefined();
+    expect(events.filter((e) => e.type === 'warning')).toHaveLength(0);
+  }, 30000);
+
+  it('explains a failed retry instead of passing the raw interface error on', async () => {
+    await setup('it-retry-refused', { emptyThenReject: true }, 'agent-model');
+
+    const events: SSEEvent[] = [];
+    await runDebateLoop('it-retry-refused', (e) => events.push(e));
+
+    const warnings = events.filter((e) => e.type === 'warning');
+    expect(warnings.length).toBeGreaterThan(0);
+    // The message has to name the output budget, not only the raw API error.
+    expect(warnings[0].message).toMatch(/output budget/i);
   }, 30000);
 });

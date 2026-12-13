@@ -31,6 +31,12 @@ interface HealthStatus extends ProviderStatus {
   authRequired: boolean;
 }
 
+/**
+ * 服务端“没有可用密钥”的错误文案（中英文都由 i18n 固定生成）。
+ * 当引导条已经说明“尚未配置模型”时，这条错误与它同根，不再重复展示。
+ */
+const NO_KEY_ERROR_RE = /No API key is available for this endpoint|没有可用的 API 密钥/;
+
 export function DebateWorkspace() {
   const { t } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -487,6 +493,14 @@ export function DebateWorkspace() {
     (profile) => profile.id === health.defaultProfileId
   );
 
+  // 完全没有可用模型时，“没有可用密钥”的运行错误（例如上次失败落盘的 lastError）
+  // 与下方的配置引导条讲的是同一件事，只保留引导条，避免重复提示。
+  const suppressNoKeyError =
+    health !== null &&
+    !anyProviderConfigured &&
+    errorBanner !== null &&
+    NO_KEY_ERROR_RE.test(errorBanner);
+
   if (authRequired && !authPassed) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-100 p-6">
@@ -775,7 +789,7 @@ export function DebateWorkspace() {
         )}
 
         {/* Errors */}
-        {errorBanner && (
+        {errorBanner && !suppressNoKeyError && (
           <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-900">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -799,13 +813,10 @@ export function DebateWorkspace() {
             <div className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
-                {t('No model is configured. Add a model profile in')}{' '}
+                {t('No model is configured.')}{' '}
                 <a href="/settings" className="font-semibold underline">
-                  {t('Settings')}
+                  {t('Add a model profile in Settings')}
                 </a>
-                {t(
-                  ', or copy .env.example to .env.local and set OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY (or point OPENAI_BASE_URL to local Ollama).'
-                )}
               </span>
             </div>
           </div>
@@ -874,6 +885,10 @@ export function DebateWorkspace() {
                 onJumpToResearch={() => {
                   setDashboardTab('research');
                   setMobilePane('dashboard');
+                }}
+                onSessionUpdated={(session) => {
+                  sessionRef.current = session;
+                  setActiveSession(session);
                 }}
               />
             </section>

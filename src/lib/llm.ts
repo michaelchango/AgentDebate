@@ -64,9 +64,52 @@ export interface ResolvedProvider {
   model: string;
   baseUrl?: string;
   apiKey?: string;
+  /** Context length of the profile, in tokens. Absent when not configured. */
+  contextWindow?: number;
+  /** Output budget of the profile, in tokens. Absent when not configured. */
+  maxOutputTokens?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+
+/** Built-in output budget when the profile does not configure one. */
+const DEFAULT_MAX_TOKENS = 1400;
+
+/**
+ * Ceiling for the one automatic retry that happens when a reasoning model
+ * spends its whole output budget thinking and returns no visible reply.
+ */
+const MAX_RETRY_TOKENS = 16_384;
+
+/**
+ * Rough token estimate for trimming the history: CJK characters cost about
+ * 1.5 tokens, everything else about 4 characters per token. It only has to be
+ * good enough to keep a long debate inside the model's context window.
+ */
+export function estimateTokens(text: string): number {
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // CJK ideographs, kana and full-width forms. Checking the code point keeps
+    // a long transcript from paying for a regular expression per character.
+    if ((code >= 0x3000 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef)) {
+      cjk += 1;
+    }
+  }
+  return Math.ceil(cjk * 1.5 + (text.length - cjk) / 4);
+}
+
+/** The limits of the profile a call would use, without resolving any secret. */
+export function resolveModelLimits(override?: AgentModelConfig): {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+} {
+  const profile = selectProfile(override, getSettings());
+  return {
+    contextWindow: profile?.contextWindow,
+    maxOutputTokens: profile?.maxOutputTokens,
+  };
+}
 
 function getTimeoutMs(): number {
   const raw = Number(process.env.LLM_TIMEOUT_MS);
@@ -297,12 +340,17 @@ export function resolveProfileProvider(
   modelOverride?: string
 ): ResolvedProvider {
   const model = modelOverride || profile.defaultModel || envDefaultModel(profile.provider);
+  const limits = {
+    contextWindow: profile.contextWindow,
+    maxOutputTokens: profile.maxOutputTokens,
+  };
 
   if (profile.provider !== 'openai') {
     return {
       provider: profile.provider,
       model,
       apiKey: profile.apiKey || envKeyFor(profile.provider),
+      ...limits,
     };
   }
 
@@ -321,6 +369,7 @@ export function resolveProfileProvider(
     model,
     baseUrl,
     apiKey: profile.apiKey || (mayUseEnvKey ? process.env.OPENAI_API_KEY : undefined),
+    ...limits,
   };
 }
 
@@ -456,14 +505,7 @@ export function getProviderStatus(locale: Locale = 'en'): ProviderStatus {
     );
   }
 
-  if (profiles.length === 0 && !openaiConfigured && !geminiConfigured && !anthropicConfigured) {
-    warnings.push(
-      translate(
-        locale,
-        'No model is configured: add a model profile in Settings, or set OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY in .env.local.'
-      )
-    );
-  }
+  // “完全没有配置模型”由工作区顶部的引导条负责展示，这里不再重复推送。
   if (settings.defaultProfileId && !findProfile(settings, settings.defaultProfileId)) {
     warnings.push(
       translate(
@@ -506,20 +548,18 @@ export function getProviderStatus(locale: Locale = 'en'): ProviderStatus {
   };
 }
 
-async function callOpenAICompatible(
-  resolved: ReturnType<typeof resolveProvider>,
-  options: LLMCallOptions
-): Promise<string> {
-  const locale = options.locale;
-  if (!resolved.apiKey && !isLocalUrl(resolved.baseUrl || '')) {
-    throw new Error(
-      translate(
-        locale ?? 'en',
-        'No API key is available for this endpoint. Set OPENAI_API_KEY in .env.local, or point OPENAI_BASE_URL at a local Ollama/vLLM server. A custom per-agent or aux base URL only works for local endpoints, because the server never forwards your key to a third-party host.'
-      )
-    );
-  }
+interface Completion {
+  text: string;
+  /** The model stopped because it ran out of output budget. */
+  truncated: boolean;
+}
 
+async function requestOpenAICompatible(
+  resolved: ResolvedProvider,
+  options: LLMCallOptions,
+  maxTokens: number
+): Promise<Completion> {
+  const locale = options.locale;
   const url = `${resolved.baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -533,7 +573,7 @@ async function callOpenAICompatible(
     model: resolved.model,
     messages: options.messages,
     temperature: options.temperature ?? 0.6,
-    max_tokens: options.maxTokens ?? 1400,
+    max_tokens: maxTokens,
     stream,
   };
 
@@ -550,23 +590,36 @@ async function callOpenAICompatible(
 
   if (!res.ok) {
     const errText = await res.text();
+    const detail = errText.slice(0, 300);
+    // 401 几乎总是密钥问题，直接告诉用户去哪里改，而不是只丢一段接口原文。
     throw new Error(
-      translate(locale ?? 'en', 'OpenAI-compatible API error ({status}): {detail}', {
-        status: res.status,
-        detail: errText.slice(0, 300),
-      })
+      res.status === 401
+        ? translate(
+            locale ?? 'en',
+            'The endpoint rejected the API key (401): {detail}. Check the key of the model profile used by this call in Settings.',
+            { detail }
+          )
+        : translate(locale ?? 'en', 'OpenAI-compatible API error ({status}): {detail}', {
+            status: res.status,
+            detail,
+          })
     );
   }
 
   if (!stream || !res.body) {
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
     };
-    return data.choices?.[0]?.message?.content ?? '';
+    const choice = data.choices?.[0];
+    return {
+      text: choice?.message?.content ?? '',
+      truncated: choice?.finish_reason === 'length',
+    };
   }
 
   const reader = res.body.getReader();
   let full = '';
+  let truncated = false;
 
   const sse = createSseLineReader((rawLine) => {
     const line = rawLine.trim();
@@ -575,9 +628,11 @@ async function callOpenAICompatible(
     if (payload === '[DONE]') return;
     try {
       const parsed = JSON.parse(payload) as {
-        choices?: Array<{ delta?: { content?: string } }>;
+        choices?: Array<{ delta?: { content?: string }; finish_reason?: string }>;
       };
-      const delta = parsed.choices?.[0]?.delta?.content;
+      const choice = parsed.choices?.[0];
+      if (choice?.finish_reason === 'length') truncated = true;
+      const delta = choice?.delta?.content;
       if (delta) {
         full += delta;
         options.onDelta?.(delta);
@@ -594,7 +649,62 @@ async function callOpenAICompatible(
   }
   sse.flush();
 
-  return full;
+  return { text: full, truncated };
+}
+
+async function callOpenAICompatible(
+  resolved: ReturnType<typeof resolveProvider>,
+  options: LLMCallOptions
+): Promise<string> {
+  const locale = options.locale ?? 'en';
+  if (!resolved.apiKey && !isLocalUrl(resolved.baseUrl || '')) {
+    throw new Error(
+      translate(
+        locale,
+        'No API key is available for this endpoint. Add a model profile with a key in Settings, or point the endpoint at a local Ollama/vLLM server. A custom per-agent or aux base URL only works for local endpoints, because the server never forwards your key to a third-party host.'
+      )
+    );
+  }
+
+  // 档案里配置的「最大输出」优先于内置的按调用类型默认值：推理模型需要更大的预算。
+  const budget = resolved.maxOutputTokens ?? options.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const completion = await requestOpenAICompatible(resolved, options, budget);
+
+  if (completion.text.trim() || !completion.truncated) return completion.text;
+
+  // 正文为空且被 length 截断：推理模型把预算全用在思考上了。
+  // 推理长度不可控，所以这里一律加大预算重试一次（包括档案显式配置的预算），
+  // 否则一次截断就会让整场讨论停下来。
+  const retryTokens = Math.min(budget * 3, MAX_RETRY_TOKENS);
+  if (retryTokens > budget) {
+    try {
+      const retry = await requestOpenAICompatible(resolved, options, retryTokens);
+      if (retry.text.trim() || !retry.truncated) return retry.text;
+    } catch (err) {
+      // The bigger budget may be above the model's own limit. Explain that
+      // instead of handing the raw interface error to the user.
+      throw new Error(
+        translate(
+          locale,
+          'The model "{model}" did not answer within its output budget ({tokens} tokens), and the retry with a bigger budget failed as well: {error}. Raise "Max output" for this profile in Settings, or pick a model that does not spend its budget on reasoning.',
+          {
+            model: resolved.model,
+            tokens: budget,
+            error: (err as Error).message?.slice(0, 200),
+          }
+        ),
+        { cause: err }
+      );
+    }
+  }
+
+  throw new Error(
+    translate(
+      locale,
+      'The model "{model}" used its whole output budget ({tokens} tokens) without producing a reply. Raise "Max output" for this profile in Settings, or pick a model that does not spend its budget on reasoning.',
+      { model: resolved.model, tokens: retryTokens > budget ? retryTokens : budget }
+    )
+  );
 }
 
 async function callGemini(
@@ -622,7 +732,7 @@ async function callGemini(
 
   const generationConfig: Record<string, unknown> = {
     temperature: options.temperature ?? 0.6,
-    maxOutputTokens: options.maxTokens ?? 1400,
+    maxOutputTokens: resolved.maxOutputTokens ?? options.maxTokens ?? DEFAULT_MAX_TOKENS,
   };
   if (options.jsonMode) {
     generationConfig.responseMimeType = 'application/json';
@@ -736,7 +846,7 @@ async function callAnthropic(
       system: systemText || undefined,
       messages,
       temperature: options.temperature ?? 0.6,
-      max_tokens: options.maxTokens ?? 1400,
+      max_tokens: resolved.maxOutputTokens ?? options.maxTokens ?? DEFAULT_MAX_TOKENS,
       stream,
     }),
     signal: options.signal,
