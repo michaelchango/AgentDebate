@@ -4,6 +4,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PATCH as patchAgents } from '@/app/api/debates/[id]/agents/route';
 import { PATCH as patchScenario } from '@/app/api/debates/[id]/scenario/route';
+import { POST as createDebate } from '@/app/api/debates/route';
+import {
+  DELETE as deleteMaterials,
+  POST as postMaterials,
+} from '@/app/api/debates/[id]/materials/route';
+import { readMaterialText } from '../materials';
 import { getDebate, saveDebate } from '../storage';
 import type { DebateSession } from '../types';
 
@@ -18,6 +24,7 @@ const tempDirs: string[] = [];
 afterEach(async () => {
   delete process.env.AGENT_DEBATE_DATA_DIR;
   delete process.env.AGENT_DEBATE_SETTINGS_FILE;
+  delete process.env.AGENT_DEBATE_UPLOADS_DIR;
   for (const dir of tempDirs.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -42,6 +49,7 @@ async function setupSession(): Promise<string> {
   tempDirs.push(dir);
   process.env.AGENT_DEBATE_DATA_DIR = dir;
   process.env.AGENT_DEBATE_SETTINGS_FILE = path.join(dir, 'settings.json');
+  process.env.AGENT_DEBATE_UPLOADS_DIR = path.join(dir, 'uploads');
   await fs.writeFile(
     process.env.AGENT_DEBATE_SETTINGS_FILE,
     JSON.stringify({
@@ -206,6 +214,121 @@ describe('editing a running discussion', () => {
     const session = await getDebate(id);
     expect(session?.scenario.topic).toBe('New topic');
     expect(session?.fetchedBackgroundContext).toHaveLength(1);
+  });
+
+  it('stores an uploaded document and attaches it to the discussion', async () => {
+    const id = await setupSession();
+    const form = new FormData();
+    form.append(
+      'files',
+      new File(['The launch date is the 5th of May.'], 'brief.md', { type: 'text/markdown' })
+    );
+
+    const res = await postMaterials(
+      new Request(`http://localhost/api/debates/${id}/materials`, { method: 'POST', body: form }),
+      { params: Promise.resolve({ id }) }
+    );
+
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.materials).toHaveLength(1);
+    expect(body.materials[0].name).toBe('brief.md');
+
+    const session = await getDebate(id);
+    expect(session?.scenario.materials?.[0]?.id).toBe(body.materials[0].id);
+
+    const text = await readMaterialText(id, body.materials[0]);
+    expect(text).toContain('The launch date is the 5th of May.');
+  });
+
+  it('refuses a file type it cannot read', async () => {
+    const id = await setupSession();
+    const form = new FormData();
+    form.append('files', new File(['%PDF-1.7'], 'report.pdf', { type: 'application/pdf' }));
+
+    const res = await postMaterials(
+      new Request(`http://localhost/api/debates/${id}/materials`, { method: 'POST', body: form }),
+      { params: Promise.resolve({ id }) }
+    );
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(String(body.error)).toMatch(/unsupported file type/i);
+  });
+
+  it('removes an uploaded document again', async () => {
+    const id = await setupSession();
+    const form = new FormData();
+    form.append(
+      'files',
+      new File(['The launch date is the 5th of May.'], 'brief.md', { type: 'text/markdown' })
+    );
+    const uploaded = await postMaterials(
+      new Request(`http://localhost/api/debates/${id}/materials`, { method: 'POST', body: form }),
+      { params: Promise.resolve({ id }) }
+    );
+    const material = (await uploaded.json()).materials[0];
+
+    const res = await deleteMaterials(
+      new Request(`http://localhost/api/debates/${id}/materials?id=${material.id}`, {
+        method: 'DELETE',
+      }),
+      { params: Promise.resolve({ id }) }
+    );
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).materials).toHaveLength(0);
+    const session = await getDebate(id);
+    expect(session?.scenario.materials ?? []).toHaveLength(0);
+  });
+
+  it('creates a discussion with the default turn budget', async () => {
+    await setupSession();
+
+    const res = await createDebate(
+      new Request('http://localhost/api/debates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Defaults',
+          scenario: {
+            topic: 'Default budget',
+            goal: 'Check the default number of turns',
+            background: '',
+            referenceUrls: [],
+            language: 'en',
+            consensusThreshold: 25,
+          },
+          agents: [
+            {
+              id: 'agent-1',
+              name: 'Alex',
+              role: 'Architect',
+              avatar: 'A',
+              color: '#111111',
+              persona: 'Pragmatic',
+              initialStanceScore: 60,
+              initialThesis: 'Ship it',
+            },
+            {
+              id: 'agent-2',
+              name: 'Maya',
+              role: 'PM',
+              avatar: 'M',
+              color: '#222222',
+              persona: 'Cautious',
+              initialStanceScore: -60,
+              initialThesis: 'Never ship on Friday',
+            },
+          ],
+        }),
+      })
+    );
+
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    // No cap and a default of forty turns.
+    expect(body.session.scenario.maxTurns).toBe(40);
   });
 
   it('answers 404 when the discussion is gone', async () => {

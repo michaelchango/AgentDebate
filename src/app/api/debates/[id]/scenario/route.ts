@@ -28,9 +28,10 @@ function buildScenarioSchema(locale: Locale) {
         .max(20)
         .optional()
         .default([]),
-      maxTurns: z.number().int().min(2).max(40),
+      maxTurns: z.number().int().min(2),
       language: z.enum(['auto', 'en', 'zh']),
       consensusThreshold: z.number().int().min(5).max(80),
+      focus: z.string().trim().max(2000).optional(),
     }),
   });
 }

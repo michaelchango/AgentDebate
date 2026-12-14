@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { pauseDebateRun, runDebateLoop } from '../orchestrator';
+import { saveMaterialText } from '../materials';
 import { getDebate, saveDebate, updateDebate } from '../storage';
 import type { DebateSession, SSEEvent } from '../types';
 
@@ -45,6 +46,8 @@ interface Stub {
   baseUrl: string;
   close: () => Promise<void>;
   calls: { model: string; kind: string }[];
+  /** The prompt of every call, so a test can check what the model saw. */
+  prompts: string[];
   synthesisCalls: () => number;
 }
 
@@ -59,6 +62,7 @@ async function startStub(options: StubOptions = {}): Promise<Stub> {
   const failModels = new Set(options.failModels ?? []);
   const failPrompts = options.failPrompts ?? [];
   const calls: { model: string; kind: string }[] = [];
+  const prompts: string[] = [];
   let agentCalls = 0;
 
   const server = http.createServer(async (req, res) => {
@@ -83,6 +87,7 @@ async function startStub(options: StubOptions = {}): Promise<Stub> {
       .join('\n');
     const kind = classify(systemPrompt);
     calls.push({ model, kind });
+    prompts.push(systemPrompt);
 
     if (failPrompts.some((needle) => systemPrompt.includes(needle))) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -212,6 +217,7 @@ async function startStub(options: StubOptions = {}): Promise<Stub> {
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     calls,
+    prompts,
     synthesisCalls: () => calls.filter((c) => c.kind === 'outcome').length,
     close: () =>
       new Promise<void>((resolve) => {
@@ -282,6 +288,7 @@ async function setup(
   process.env.AGENT_DEBATE_DATA_DIR = dir;
   // Never pick up a developer's real settings file.
   process.env.AGENT_DEBATE_SETTINGS_FILE = path.join(dir, 'settings.json');
+  process.env.AGENT_DEBATE_UPLOADS_DIR = path.join(dir, 'uploads');
 
   const stub = await startStub(stubOptions);
   stubs.push(stub);
@@ -320,6 +327,7 @@ async function setup(
 afterEach(async () => {
   delete process.env.AGENT_DEBATE_DATA_DIR;
   delete process.env.AGENT_DEBATE_SETTINGS_FILE;
+  delete process.env.AGENT_DEBATE_UPLOADS_DIR;
   delete process.env.LLM_AUX_MODEL;
   delete process.env.LLM_AUX_PROVIDER;
   delete process.env.LLM_AUX_BASE_URL;
@@ -400,20 +408,89 @@ describe('debate engine integration', () => {
     expect(events.map((e) => e.type)).toContain('stream_end');
   }, 30000);
 
-  it('does not synthesize a second report when a finished debate is replayed', async () => {
+  it('continues a finished discussion with new turns and a fresh report', async () => {
     const { stub } = await setup('it-replay', {}, 'agent-model');
 
     const first: SSEEvent[] = [];
     await runDebateLoop('it-replay', (e) => first.push(e));
-    const afterFirst = stub.synthesisCalls();
-    expect(afterFirst).toBe(1);
+    const synthesisAfterFirst = stub.synthesisCalls();
+    expect(synthesisAfterFirst).toBe(1);
+    const afterFirst = await getDebate('it-replay');
+    expect(afterFirst?.status).toBe('completed');
 
     const second: SSEEvent[] = [];
     await runDebateLoop('it-replay', (e) => second.push(e));
 
-    expect(stub.synthesisCalls()).toBe(afterFirst);
+    const afterSecond = await getDebate('it-replay');
+    // The panel gets more turns and the report is written again.
+    expect(afterSecond?.currentTurn).toBeGreaterThan(afterFirst?.currentTurn ?? 0);
+    expect(afterSecond?.messages.filter((m) => m.senderType === 'agent').length).toBeGreaterThan(
+      afterFirst?.messages.filter((m) => m.senderType === 'agent').length ?? 0
+    );
+    expect(stub.synthesisCalls()).toBeGreaterThan(synthesisAfterFirst);
     expect(second.map((e) => e.type)).toContain('outcome_generated');
-    expect(second.filter((e) => e.type === 'agent_thinking')).toHaveLength(0);
+  }, 30000);
+
+  it('gives the agents the focus the participant asked for', async () => {
+    const { stub } = await setup('it-focus', {}, 'agent-model');
+
+    await updateDebate('it-focus', (session) => {
+      session.scenario.focus = 'Compare the two rollout strategies on cost and risk.';
+    });
+
+    const events: SSEEvent[] = [];
+    await runDebateLoop('it-focus', (e) => events.push(e));
+
+    // Both the moderator and the agents have to know what to dig into.
+    const agentPrompt = stub.prompts.find((prompt) =>
+      prompt.includes('participating in a lively WeChat-style group debate')
+    );
+    expect(agentPrompt).toBeDefined();
+    expect(agentPrompt).toContain('Compare the two rollout strategies on cost and risk.');
+
+    const moderatorPrompt = stub.prompts.find((prompt) =>
+      prompt.includes('neutral Moderator')
+    );
+    expect(moderatorPrompt).toBeDefined();
+    expect(moderatorPrompt).toContain('Compare the two rollout strategies on cost and risk.');
+  }, 30000);
+  it('closes the discussion with a moderator statement', async () => {
+    await setup('it-closing', {}, 'agent-model');
+
+    const events: SSEEvent[] = [];
+    await runDebateLoop('it-closing', (e) => events.push(e));
+
+    const session = await getDebate('it-closing');
+    const closing = session?.messages.find((m) => m.systemKind === 'moderator');
+    expect(closing).toBeDefined();
+    expect(closing?.content).toMatch(/closed/i);
+    // The statement reaches the chat as well.
+    expect(
+      events.filter((e) => e.type === 'message_created').some((e) => e.message.id === closing?.id)
+    ).toBe(true);
+  }, 30000);
+
+  it('continues a discussion that already used its whole budget', async () => {
+    const { stub } = await setup('it-continue-cap', {}, 'agent-model');
+
+    const first: SSEEvent[] = [];
+    await runDebateLoop('it-continue-cap', (e) => first.push(e));
+    const synthesisAfterFirst = stub.synthesisCalls();
+
+    // The discussion used its whole budget.
+    await updateDebate('it-continue-cap', (session) => {
+      session.currentTurn = 40;
+      session.scenario.maxTurns = 40;
+    });
+
+    const second: SSEEvent[] = [];
+    await runDebateLoop('it-continue-cap', (e) => second.push(e));
+
+    const afterSecond = await getDebate('it-continue-cap');
+    // There is no ceiling: the discussion simply continues with a new budget.
+    expect(afterSecond?.currentTurn).toBeGreaterThan(40);
+    expect(afterSecond?.scenario.maxTurns).toBeGreaterThan(40);
+    expect(stub.synthesisCalls()).toBeGreaterThan(synthesisAfterFirst);
   }, 30000);
 
   it('keeps the final SSE frame when the provider omits the trailing newline', async () => {
@@ -486,18 +563,17 @@ describe('debate engine integration', () => {
     );
   }, 30000);
 
-  it('warns instead of dropping a question when the turn budget cannot grow', async () => {
+  it('always gives a participant question a turn, however long the discussion is', async () => {
     await setup('it-budget-ceiling', {}, 'agent-model');
 
-    // The debate already used its whole budget, so no further turn can be
-    // scheduled for the participant's question.
+    // The debate already used a long budget, but a question still earns a turn.
     await updateDebate('it-budget-ceiling', (session) => {
-      session.currentTurn = 40;
-      session.scenario.maxTurns = 40;
+      session.currentTurn = 100;
+      session.scenario.maxTurns = 100;
       session.status = 'paused';
       session.messages.push({
         id: 'human-1',
-        turn: 40,
+        turn: 100,
         senderType: 'user',
         senderId: 'user',
         senderName: 'You',
@@ -509,17 +585,39 @@ describe('debate engine integration', () => {
     const events: SSEEvent[] = [];
     await runDebateLoop('it-budget-ceiling', (e) => events.push(e));
 
-    const warnings = events.filter((e) => e.type === 'warning');
-    expect(warnings.length).toBeGreaterThan(0);
-    expect(warnings[0].message).toMatch(/budget/i);
-
     const session = await getDebate('it-budget-ceiling');
-    // The question stays on record, but no agent turn could be scheduled.
-    expect(session?.messages.filter((m) => m.senderType === 'agent')).toHaveLength(0);
-    expect(session?.lastWarning).toMatch(/budget/i);
-    expect(session?.status).toBe('completed');
+    // The question is answered: the budget grew by one and an agent replied.
+    expect(session?.messages.filter((m) => m.senderType === 'agent').length).toBeGreaterThan(0);
+    expect(session?.currentTurn).toBeGreaterThan(100);
+    expect(session?.scenario.maxTurns).toBeGreaterThan(100);
   }, 30000);
 
+  it('gives the agents the material the participant uploaded', async () => {
+    const { stub } = await setup('it-materials', {}, 'agent-model');
+
+    // The upload route stores the text and attaches it to the discussion.
+    const ref = await saveMaterialText(
+      'it-materials',
+      'material-1',
+      'brief.md',
+      'The launch date is the 5th of May.'
+    );
+    await updateDebate('it-materials', (session) => {
+      session.scenario.materials = [ref];
+    });
+
+    const events: SSEEvent[] = [];
+    await runDebateLoop('it-materials', (e) => events.push(e));
+
+    // The agent prompt has to carry the material, otherwise the discussion
+    // ignores the document the participant provided.
+    const agentPrompt = stub.prompts.find((prompt) =>
+      prompt.includes('participating in a lively WeChat-style group debate')
+    );
+    expect(agentPrompt).toBeDefined();
+    expect(agentPrompt).toContain('The launch date is the 5th of May.');
+    expect(agentPrompt).toContain('brief.md');
+  }, 30000);
   it('stops the synthesis when the debate is paused instead of writing a fallback report', async () => {
     const { stub } = await setup('it-pause-synthesis', { hangSynthesis: true }, 'agent-model');
 

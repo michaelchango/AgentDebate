@@ -68,9 +68,10 @@ function buildCreateDebateSchema(locale: Locale) {
           .max(20)
           .optional()
           .default([]),
-        maxTurns: z.number().int().min(2).max(40).optional().default(10),
+        maxTurns: z.number().int().min(2).optional().default(40),
         language: z.enum(['auto', 'en', 'zh']).optional().default('auto'),
         consensusThreshold: z.number().int().min(5).max(80).optional().default(25),
+        focus: z.string().trim().max(2000).optional(),
       }),
       agents: z.array(AgentSchema).min(2).max(6),
     })

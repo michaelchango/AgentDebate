@@ -11,6 +11,7 @@ import {
 } from './llm';
 import { normalizeOutcome } from './outcome';
 import { fetchUrlContent, loadScenarioUrls, webSearch } from './research';
+import { loadMaterialTexts, type MaterialText } from './materials';
 import { getDebate, updateDebate } from './storage';
 import {
   clampScore,
@@ -66,20 +67,20 @@ const activeRuns =
  */
 const ORPHAN_GRACE_MS = 20_000;
 
-/** Hard ceiling for a debate's turn budget, matching the creation API limit. */
-const MAX_TURN_BUDGET = 40;
+/**
+ * The turn budget a discussion runs with. There is no ceiling: a discussion
+ * can be continued as often as the participant wants, and each continuation
+ * adds the same budget again.
+ */
+const DEFAULT_TURN_BUDGET = 40;
+
+/** Turns a finished discussion gets when the participant continues it. */
+const CONTINUE_TURNS = DEFAULT_TURN_BUDGET;
 
 /**
  * Shown when a participant asks a question after the turn budget is already
  * spent: the question is kept, but no further agent turn can be scheduled.
  */
-function budgetExhaustedWarning(locale: Locale): string {
-  return translate(
-    locale,
-    'Turn budget exhausted (limit {limit}): the participant\'s question was recorded, but no additional agent turn could be scheduled.',
-    { limit: MAX_TURN_BUDGET }
-  );
-}
 
 function clearOrphanTimer(run: ActiveRun): void {
   if (run.orphanTimer) {
@@ -324,6 +325,34 @@ function transcriptTokenBudget(
   return Math.max(0, contextWindow - reserve - estimateTokens(fixedPrompt) - 200);
 }
 
+/**
+ * The documents the participant uploaded, rendered for the prompt. They are the
+ * source material of the discussion, so they stand between the background and
+ * the chat history.
+ */
+function formatMaterialsBlock(materials: MaterialText[], locale: Locale): string {
+  if (materials.length === 0) return '';
+  const parts = materials.map((material) => `--- ${material.name} ---\n${material.text}`);
+  return `\n${translate(
+    locale,
+    'Uploaded material (the source documents of this discussion):'
+  )}\n${parts.join('\n\n')}\n`;
+}
+
+/**
+ * The participant's steering note. It tells the panel what to dig into, so a
+ * discussion can be pulled back on course without starting over.
+ */
+function formatFocus(session: DebateSession, locale: Locale): string {
+  const focus = session.scenario.focus?.trim();
+  if (!focus) return '';
+  return `\n${translate(
+    locale,
+    'The participant asked the group to focus on: {focus}',
+    { focus }
+  )}\n`;
+}
+
 function formatBackgroundContext(session: DebateSession): string {
   const parts: string[] = [];
   if (session.scenario.background.trim()) {
@@ -394,6 +423,7 @@ Return ONLY valid JSON with keys:
 - "moderatorNote": string (short 1-line reason for choosing this speaker or concluding)`;
   const moderatorUser = `Topic: ${session.scenario.topic}
 Goal: ${session.scenario.goal}
+${formatFocus(session, locale)}
 Turn: ${session.currentTurn} / ${session.scenario.maxTurns}
 Current Stance Spread: ${spreadInfo.spread} points (threshold: ${session.scenario.consensusThreshold})
 
@@ -561,6 +591,31 @@ Recent chat:
   }
 
   return { tool: 'none', queryOrUrl: '' };
+}
+
+/**
+ * The moderator closes the discussion with a short statement, so the chat does
+ * not simply stop without a word.
+ */
+export function buildClosingMessage(
+  session: DebateSession,
+  outcome: DebateOutcome,
+  locale: Locale = 'en'
+): ChatMessage {
+  return {
+    id: crypto.randomUUID(),
+    turn: session.currentTurn,
+    senderType: 'system',
+    senderId: 'moderator',
+    senderName: 'Moderator',
+    content: translate(
+      locale,
+      'The discussion is closed after {turns} turns. {headline} — the full consensus and conflict map is in the Outcome panel.',
+      { turns: session.currentTurn, headline: outcome.headline }
+    ),
+    systemKind: 'moderator',
+    timestamp: new Date().toISOString(),
+  };
 }
 
 /**
@@ -787,6 +842,11 @@ export async function runDebateLoop(
     let session = await getDebate(sessionId);
     if (!session) throw new Error(translate(locale, 'Debate session not found'));
 
+    // A finished discussion is not the end of the story: continuing it gives
+    // the panel a few more turns and a fresh report at the end.
+    const continuing = session.status === 'completed';
+    const extraTurns = continuing ? CONTINUE_TURNS : 0;
+
     // Load scenario reference URLs once if not yet fetched
     if (
       session.scenario.referenceUrls.length > 0 &&
@@ -820,11 +880,15 @@ export async function runDebateLoop(
       if (fetchedBackground) {
         latest.fetchedBackgroundContext = fetchedBackground;
       }
+      if (extraTurns > 0) {
+        latest.scenario.maxTurns = latest.currentTurn + extraTurns;
+      }
       latest.status = 'running';
       latest.lastError = undefined;
     });
     if (!initialized) throw new SessionDeletedError();
     session = initialized;
+
 
     emit({ type: 'session_snapshot', session });
     emit({ type: 'status_changed', status: 'running' });
@@ -849,22 +913,14 @@ export async function runDebateLoop(
       const participantAsked =
         lastMessage?.senderType === 'user' && session.currentTurn >= session.scenario.maxTurns;
 
-      if (participantAsked && session.currentTurn < MAX_TURN_BUDGET) {
+      if (participantAsked) {
+        // A question always earns a turn: the budget grows by one, however
+        // long the discussion already is.
         const extended = await updateDebate(sessionId, (latest) => {
-          latest.scenario.maxTurns = Math.min(latest.currentTurn + 1, MAX_TURN_BUDGET);
+          latest.scenario.maxTurns = latest.currentTurn + 1;
         });
         if (!extended) throw new SessionDeletedError();
         session = extended;
-      } else if (participantAsked) {
-        // The budget already sits at its ceiling, so the extra turn the
-        // participant asked for cannot be granted. Say so instead of dropping
-        // the question silently.
-        const exhausted = await updateDebate(sessionId, (latest) => {
-          latest.lastWarning = budgetExhaustedWarning(locale);
-        });
-        if (!exhausted) throw new SessionDeletedError();
-        session = exhausted;
-        emit({ type: 'warning', message: budgetExhaustedWarning(locale) });
       }
 
       if (session.currentTurn >= session.scenario.maxTurns || moderatorEnded) {
@@ -1090,9 +1146,18 @@ Rules:
 4. Do NOT output JSON inside the main message.
 5. After your message, on a new line at the VERY END, append your updated stance metadata in this exact format:
 <<<STANCE>>>{"score": <integer -100 to 100>, "thesis": "<1 concise sentence of your current view>", "shiftReason": "<short reason why your score changed or held steady>"}<<<END_STANCE>>>`;
+      // The uploaded material belongs to the discussion: the agents read it
+      // before they argue. The text is cached in memory, so a long upload is
+      // only read once.
+      const materialBlock = formatMaterialsBlock(
+        await loadMaterialTexts(sessionId, session.scenario.materials),
+        locale
+      );
+
       const agentUser = `Topic: ${session.scenario.topic}
 Goal: ${session.scenario.goal}
 ${formatBackgroundContext(session)}
+${formatFocus(session, locale)}
 
 Other participants: ${otherParticipants}
 Your previous stance: score=${prevStance.score}, thesis="${prevStance.thesis}"
@@ -1116,11 +1181,16 @@ Recent Group Chat:
               role: 'user',
               content:
                 agentUser +
+                materialBlock +
                 formatRecentTranscript(
                   session,
                   10,
                   12_000,
-                  transcriptTokenBudget(agent.modelConfig, agentSystem + agentUser, 900)
+                  transcriptTokenBudget(
+                    agent.modelConfig,
+                    agentSystem + agentUser + materialBlock,
+                    900
+                  )
                 ),
             },
           ],
@@ -1325,15 +1395,21 @@ Recent Group Chat:
     session = finalSession;
 
     const outcome = await generateDebateOutcome(session, run.abortController.signal, locale);
+    const closing = buildClosingMessage(session, outcome, locale);
+    // The report covers the closing statement as well, so it must not look
+    // stale: otherwise the next start would pay for a second synthesis.
+    const reported = { ...outcome, generatedAt: closing.timestamp };
     const updated = await updateDebate(sessionId, (latest) => {
-      latest.outcome = outcome;
+      latest.outcome = reported;
       latest.status = 'completed';
       latest.lastError = undefined;
+      latest.messages.push(closing);
     });
     if (!updated) throw new SessionDeletedError();
     session = updated;
 
-    emit({ type: 'outcome_generated', outcome });
+    emit({ type: 'message_created', message: closing });
+    emit({ type: 'outcome_generated', outcome: reported });
     emit({ type: 'status_changed', status: 'completed' });
   } catch (err) {
     // Whatever the model already streamed is worth keeping.

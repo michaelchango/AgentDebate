@@ -3,14 +3,19 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import { apiFetch } from '@/lib/client';
-import type { DebateSession, ScenarioConfig } from '@/lib/types';
+import type { DebateSession, MaterialRef, ScenarioConfig } from '@/lib/types';
+import { MaterialPicker } from './MaterialPicker';
 import { useI18n } from './I18nProvider';
 
 interface ScenarioConfigModalProps {
   open: boolean;
   session: DebateSession;
+  /** 'edit' adjusts a running discussion; 'continue' prepares the next round. */
+  mode?: 'edit' | 'continue';
   onClose: () => void;
   onSaved: (session: DebateSession) => void;
+  /** Called after a continue-mode save, so the parent can start the round. */
+  onContinue?: () => void;
 }
 
 /**
@@ -20,13 +25,17 @@ interface ScenarioConfigModalProps {
 export function ScenarioConfigModal({
   open,
   session,
+  mode = 'edit',
   onClose,
   onSaved,
+  onContinue,
 }: ScenarioConfigModalProps) {
   const { t } = useI18n();
+  const continuing = mode === 'continue';
   const [title, setTitle] = useState(session.title);
   const [scenario, setScenario] = useState<ScenarioConfig>(session.scenario);
   const [urlsText, setUrlsText] = useState('');
+  const [materials, setMaterials] = useState<MaterialRef[]>(session.scenario.materials ?? []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +44,7 @@ export function ScenarioConfigModal({
     setTitle(session.title);
     setScenario(session.scenario);
     setUrlsText(session.scenario.referenceUrls.join('\n'));
+    setMaterials(session.scenario.materials ?? []);
     setError(null);
   }, [open, session]);
 
@@ -62,6 +72,8 @@ export function ScenarioConfigModal({
       if (!res.ok) throw new Error(data.error || t('Failed to update the discussion setup'));
       onSaved(data.session);
       onClose();
+      // In continue mode the saved guidance starts the next round.
+      if (continuing) onContinue?.();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -74,9 +86,13 @@ export function ScenarioConfigModal({
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">{t('Discussion setup')}</h2>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {continuing ? t('Continue discussion') : t('Discussion setup')}
+            </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {t('Changes apply from the next turn.')}
+              {continuing
+                ? t('Adjust the topic, the goal or add a focus before the discussion continues.')
+                : t('Changes apply from the next turn.')}
             </p>
           </div>
           <button
@@ -141,6 +157,21 @@ export function ScenarioConfigModal({
                 placeholder={t('Constraints, metrics, team size, budget...')}
               />
             </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                {t('Focus for the next turns')}
+              </label>
+              <textarea
+                rows={2}
+                value={scenario.focus || ''}
+                onChange={(e) => setScenario((s) => ({ ...s, focus: e.target.value }))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                placeholder={t(
+                  'Tell the panel what to dig into, or leave it empty to just let them continue.'
+                )}
+              />
+            </div>
           </div>
 
           <div>
@@ -156,6 +187,21 @@ export function ScenarioConfigModal({
             />
           </div>
 
+          {/* Local documents the agents read as material. */}
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              {t('Local material')}
+            </label>
+            <p className="mb-1.5 text-[11px] text-slate-500">
+              {t('The agents read these documents as part of the discussion material.')}
+            </p>
+            <MaterialPicker
+              sessionId={session.id}
+              materials={materials}
+              onChanged={setMaterials}
+            />
+          </div>
+
           <div className="grid grid-cols-3 gap-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -164,7 +210,6 @@ export function ScenarioConfigModal({
               <input
                 type="number"
                 min={2}
-                max={40}
                 value={scenario.maxTurns}
                 onChange={(e) =>
                   setScenario((s) => ({ ...s, maxTurns: Number(e.target.value) || 10 }))
@@ -233,7 +278,7 @@ export function ScenarioConfigModal({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#07C160] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#06ad56] disabled:opacity-50"
           >
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {t('Save changes')}
+            {continuing ? t('Continue discussion') : t('Save changes')}
           </button>
         </div>
       </div>

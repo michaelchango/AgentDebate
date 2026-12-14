@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -94,9 +94,14 @@ export default function SettingsPage() {
   const [warnings, setWarnings] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  /** The profile that was just added, so it can be scrolled to and focused. */
+  const [focusProfileId, setFocusProfileId] = useState<string | null>(null);
+  const profileRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const apply = useCallback((settings: PublicSettings, statusWarnings: string[]) => {
-    setProfiles(settings.profiles.map(toDraft));
+    // Newest first: the card that was just added belongs at the top, and the
+    // list keeps that order instead of the order the file happens to have.
+    setProfiles([...settings.profiles].reverse().map(toDraft));
     setDefaultProfileId(settings.defaultProfileId || '');
     setAuxProfileId(settings.auxProfileId || '');
     setAuxModel(settings.auxModel || '');
@@ -136,11 +141,16 @@ export default function SettingsPage() {
   };
 
   const addProfile = () => {
-    const index = profiles.length + 1;
+    // The id has to be unique: deleting a profile frees its id, and the next
+    // one would otherwise collide with it.
+    const taken = new Set(profiles.map((profile) => profile.id));
+    let index = profiles.length + 1;
+    while (taken.has(`profile-${index}`)) index += 1;
+    const id = `profile-${index}`;
+
     setProfiles((prev) => [
-      ...prev,
       {
-        id: `profile-${index}`,
+        id,
         name: `Profile ${index}`,
         provider: 'openai',
         baseUrl: '',
@@ -155,8 +165,24 @@ export default function SettingsPage() {
         feedback: null,
         busy: null,
       },
+      ...prev,
     ]);
+
+    // The new card is the first one, so it is brought into view and focused
+    // instead of making the user hunt for it.
+    setFocusProfileId(id);
   };
+
+  useEffect(() => {
+    if (!focusProfileId) return;
+    const input = profileRefs.current[focusProfileId];
+    if (input) {
+      input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      input.focus();
+      input.select();
+    }
+    setFocusProfileId(null);
+  }, [focusProfileId, profiles]);
 
   const removeProfile = (id: string) => {
     setProfiles((prev) => prev.filter((p) => p.id !== id));
@@ -214,12 +240,16 @@ export default function SettingsPage() {
   const handleSave = async () => {
     setSaving(true);
     setMessage(null);
+    // Saving rebuilds the drafts and can change the height of the page, so the
+    // scroll position is put back afterwards instead of jumping to the top.
+    const scrollBefore = typeof window === 'undefined' ? 0 : window.scrollY;
     try {
       const res = await apiFetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          profiles: profiles.map((p) => ({
+          // The list is shown newest first; the file keeps the creation order.
+          profiles: [...profiles].reverse().map((p) => ({
             id: p.id,
             name: p.name.trim(),
             provider: p.provider,
@@ -248,6 +278,7 @@ export default function SettingsPage() {
       if (!res.ok) throw new Error(data.error || t('Failed to save settings'));
 
       apply(data.settings, data.status?.warnings || []);
+      requestAnimationFrame(() => window.scrollTo({ top: scrollBefore }));
       setMessage({ ok: true, text: t('Settings saved.') });
     } catch (err) {
       setMessage({ ok: false, text: (err as Error).message });
@@ -360,186 +391,6 @@ export default function SettingsPage() {
         </div>
       ) : (
         <>
-          {/* Profiles */}
-          <section className="mt-6">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-800">{t('Model profiles')}</h2>
-              <button
-                type="button"
-                onClick={addProfile}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t('Add profile')}
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              {t(
-                'A profile is one endpoint + one key + a default model. Each agent picks a profile when a debate is created.'
-              )}
-            </p>
-
-            {profiles.length === 0 && (
-              <p className="mt-3 rounded-lg border border-dashed border-slate-300 px-3 py-6 text-center text-xs text-slate-500">
-                {t(
-                  'No profile yet. Add one to configure your first key, or keep using the environment variables from .env.local.'
-                )}
-              </p>
-            )}
-
-            <div className="mt-3 space-y-3">
-              {profiles.map((draft) => (
-                <div
-                  key={draft.id}
-                  className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={draft.name}
-                      onChange={(e) => updateProfile(draft.id, { name: e.target.value })}
-                      placeholder={t('Profile name, e.g. OpenAI / DeepSeek / local Ollama')}
-                      className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeProfile(draft.id)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600"
-                      title={t('Delete profile')}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <select
-                      value={draft.provider}
-                      onChange={(e) =>
-                        updateProfile(draft.id, { provider: e.target.value as LLMProvider })
-                      }
-                      className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                    >
-                      {(Object.keys(PROVIDER_LABELS) as LLMProvider[]).map((provider) => (
-                        <option key={provider} value={provider}>
-                          {t(PROVIDER_LABELS[provider])}
-                        </option>
-                      ))}
-                    </select>
-
-                    <input
-                      type="text"
-                      list={`models-${draft.id}`}
-                      value={draft.defaultModel}
-                      onChange={(e) => updateProfile(draft.id, { defaultModel: e.target.value })}
-                      placeholder={t('Default model, e.g. gpt-4o-mini')}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                    />
-                    <datalist id={`models-${draft.id}`}>
-                      {draft.models.map((model) => (
-                        <option key={model} value={model} />
-                      ))}
-                    </datalist>
-
-                    {draft.provider === 'openai' && (
-                      <input
-                        type="text"
-                        value={draft.baseUrl}
-                        onChange={(e) => updateProfile(draft.id, { baseUrl: e.target.value })}
-                        placeholder={t(
-                          'Base URL (blank = official endpoint; local: http://localhost:11434/v1)'
-                        )}
-                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2"
-                      />
-                    )}
-
-                    <input
-                      type="number"
-                      min={1024}
-                      step={1}
-                      value={draft.contextWindow}
-                      onChange={(e) => updateProfile(draft.id, { contextWindow: e.target.value })}
-                      placeholder={t('Context length in tokens, e.g. 128000 (blank = no limit)')}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                    />
-                    <input
-                      type="number"
-                      min={64}
-                      step={1}
-                      value={draft.maxOutputTokens}
-                      onChange={(e) =>
-                        updateProfile(draft.id, { maxOutputTokens: e.target.value })
-                      }
-                      placeholder={t('Max output in tokens, e.g. 4096 (blank = default)')}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                    />
-
-                    <input
-                      type="password"
-                      value={draft.apiKey}
-                      onChange={(e) => updateProfile(draft.id, { apiKey: e.target.value })}
-                      placeholder={
-                        draft.hasKey && !draft.clearKey
-                          ? t('Saved {key} — leave blank to keep it', { key: draft.maskedKey })
-                          : t('API key')
-                      }
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs sm:col-span-2"
-                    />
-                  </div>
-
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={draft.busy !== null}
-                      onClick={() => void runAction(draft, 'test')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {draft.busy === 'test' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <PlugZap className="h-3.5 w-3.5" />
-                      )}
-                      {t('Test connection')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={draft.busy !== null}
-                      onClick={() => void runAction(draft, 'models')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {draft.busy === 'models' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <List className="h-3.5 w-3.5" />
-                      )}
-                      {t('List models')}
-                    </button>
-
-                    {draft.hasKey && (
-                      <label className="flex items-center gap-1 text-xs text-slate-500">
-                        <input
-                          type="checkbox"
-                          checked={draft.clearKey}
-                          onChange={(e) => updateProfile(draft.id, { clearKey: e.target.checked })}
-                        />
-                        {t('Clear the saved key')}
-                      </label>
-                    )}
-
-                    {draft.feedback && (
-                      <span
-                        className={`text-xs ${
-                          draft.feedback.ok ? 'text-emerald-600' : 'text-red-600'
-                        }`}
-                      >
-                        {draft.feedback.text}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-
           {/* Defaults */}
           <section className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -632,7 +483,195 @@ export default function SettingsPage() {
             )}
           </section>
 
-          <div className="mt-6 flex items-center gap-3">
+          {/* Profiles */}
+          <section className="mt-6">
+            <h2 className="text-sm font-semibold text-slate-800">{t('Model profiles')}</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              {t(
+                'A profile is one endpoint + one key + a default model. Each agent picks a profile when a debate is created.'
+              )}
+            </p>
+
+            {profiles.length === 0 && (
+              <p className="mt-3 rounded-lg border border-dashed border-slate-300 px-3 py-6 text-center text-xs text-slate-500">
+                {t(
+                  'No profile yet. Add one to configure your first key, or keep using the environment variables from .env.local.'
+                )}
+              </p>
+            )}
+
+            <div className="mt-3 space-y-3">
+              {profiles.map((draft) => (
+                <div
+                  key={draft.id}
+                  className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs"
+                >
+                  <div className="grid grid-cols-1 items-center gap-1.5 sm:grid-cols-12">
+                    <input
+                      type="text"
+                      ref={(el) => {
+                        profileRefs.current[draft.id] = el;
+                      }}
+                      value={draft.name}
+                      onChange={(e) => updateProfile(draft.id, { name: e.target.value })}
+                      placeholder={t('Profile name, e.g. OpenAI / DeepSeek / local Ollama')}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs sm:col-span-4"
+                    />
+                    <select
+                      value={draft.provider}
+                      onChange={(e) =>
+                        updateProfile(draft.id, { provider: e.target.value as LLMProvider })
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs sm:col-span-3"
+                    >
+                      {(Object.keys(PROVIDER_LABELS) as LLMProvider[]).map((provider) => (
+                        <option key={provider} value={provider}>
+                          {t(PROVIDER_LABELS[provider])}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      list={`models-${draft.id}`}
+                      value={draft.defaultModel}
+                      onChange={(e) => updateProfile(draft.id, { defaultModel: e.target.value })}
+                      placeholder={t('Default model, e.g. gpt-4o-mini')}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs sm:col-span-4"
+                    />
+                    <datalist id={`models-${draft.id}`}>
+                      {draft.models.map((model) => (
+                        <option key={model} value={model} />
+                      ))}
+                    </datalist>
+                    <button
+                      type="button"
+                      onClick={() => removeProfile(draft.id)}
+                      className="justify-self-end rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600 sm:col-span-1"
+                      title={t('Delete profile')}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-1.5 grid grid-cols-1 items-center gap-1.5 sm:grid-cols-12">
+                    {draft.provider === 'openai' && (
+                      <input
+                        type="text"
+                        value={draft.baseUrl}
+                        onChange={(e) => updateProfile(draft.id, { baseUrl: e.target.value })}
+                        placeholder={t(
+                          'Base URL (blank = official endpoint; local: http://localhost:11434/v1)'
+                        )}
+                        className="rounded-lg border border-slate-300 px-2 py-1 text-xs sm:col-span-6"
+                      />
+                    )}
+                    <input
+                      type="number"
+                      min={1024}
+                      step={1}
+                      value={draft.contextWindow}
+                      onChange={(e) => updateProfile(draft.id, { contextWindow: e.target.value })}
+                      placeholder={t('Context length in tokens, e.g. 128000 (blank = no limit)')}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs sm:col-span-3"
+                    />
+                    <input
+                      type="number"
+                      min={64}
+                      step={1}
+                      value={draft.maxOutputTokens}
+                      onChange={(e) =>
+                        updateProfile(draft.id, { maxOutputTokens: e.target.value })
+                      }
+                      placeholder={t('Max output in tokens, e.g. 4096 (blank = default)')}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs sm:col-span-3"
+                    />
+                  </div>
+
+                  {/* The key is the only field that needs a full row. */}
+                  <input
+                    type="password"
+                    value={draft.apiKey}
+                    onChange={(e) => updateProfile(draft.id, { apiKey: e.target.value })}
+                    placeholder={
+                      draft.hasKey && !draft.clearKey
+                        ? t('Saved {key} — leave blank to keep it', { key: draft.maskedKey })
+                        : t('API key')
+                    }
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 px-2 py-1 text-xs"
+                  />
+
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={draft.busy !== null}
+                      onClick={() => void runAction(draft, 'test')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {draft.busy === 'test' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <PlugZap className="h-3.5 w-3.5" />
+                      )}
+                      {t('Test connection')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={draft.busy !== null}
+                      onClick={() => void runAction(draft, 'models')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {draft.busy === 'models' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <List className="h-3.5 w-3.5" />
+                      )}
+                      {t('List models')}
+                    </button>
+
+                    {draft.hasKey && (
+                      <label className="flex items-center gap-1 text-xs text-slate-500">
+                        <input
+                          type="checkbox"
+                          checked={draft.clearKey}
+                          onChange={(e) => updateProfile(draft.id, { clearKey: e.target.checked })}
+                        />
+                        {t('Clear the saved key')}
+                      </label>
+                    )}
+
+                    {draft.feedback && (
+                      <span
+                        className={`text-xs ${
+                          draft.feedback.ok ? 'text-emerald-600' : 'text-red-600'
+                        }`}
+                      >
+                        {draft.feedback.text}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* The actions stay on screen: the page is long, so adding or
+              saving a profile must not depend on where the user scrolled to. */}
+          <div className="sticky bottom-0 z-10 -mx-6 mt-6 flex flex-wrap items-center gap-3 border-t border-slate-200 bg-white/95 px-6 py-3 backdrop-blur">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {t('Back to workspace')}
+            </Link>
+            <button
+              type="button"
+              onClick={addProfile}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t('Add profile')}
+            </button>
             <button
               type="button"
               onClick={() => void handleSave()}

@@ -130,7 +130,7 @@ export function WeChatPanel({
   const [sending, setSending] = useState(false);
   const [showBrief, setShowBrief] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
-  const [showSetup, setShowSetup] = useState(false);
+  const [showSetup, setShowSetup] = useState<'edit' | 'continue' | null>(null);
   const [stickToBottom, setStickToBottom] = useState(true);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -240,9 +240,9 @@ export function WeChatPanel({
 
             <button
               type="button"
-              onClick={() => setShowSetup(true)}
+              onClick={() => setShowSetup('edit')}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                showSetup
+                showSetup === 'edit'
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
               }`}
@@ -278,7 +278,11 @@ export function WeChatPanel({
             ) : (
               <button
                 type="button"
-                onClick={onStartOrResume}
+                onClick={
+                  session.currentTurn > 0 && session.status === 'completed'
+                    ? () => setShowSetup('continue')
+                    : onStartOrResume
+                }
                 disabled={isConcluding}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#07C160] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#06ad56] disabled:opacity-50"
               >
@@ -286,7 +290,7 @@ export function WeChatPanel({
                 {session.currentTurn === 0
                   ? t('Start Debate')
                   : session.status === 'completed'
-                    ? t('Continue')
+                    ? t('Continue discussion')
                     : t('Resume')}
               </button>
             )}
@@ -528,10 +532,12 @@ export function WeChatPanel({
       />
 
       <ScenarioConfigModal
-        open={showSetup}
+        open={showSetup !== null}
+        mode={showSetup === 'continue' ? 'continue' : 'edit'}
         session={session}
-        onClose={() => setShowSetup(false)}
+        onClose={() => setShowSetup(null)}
         onSaved={onSessionUpdated}
+        onContinue={onStartOrResume}
       />
     </div>
   );

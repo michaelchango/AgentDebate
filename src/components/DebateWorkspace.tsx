@@ -12,6 +12,12 @@ import {
   Sparkles,
   KeyRound,
   Settings,
+  Loader2,
+  CheckCircle2,
+  PauseCircle,
+  Circle,
+  Users,
+  type LucideIcon,
 } from 'lucide-react';
 import { apiFetch, getStoredToken, setStoredToken } from '@/lib/client';
 import type { ProviderStatus } from '@/lib/llm';
@@ -19,6 +25,7 @@ import { SCENARIO_TEMPLATES } from '@/lib/templates';
 import type {
   AgentConfig,
   DebateSession,
+  DebateStatus,
   DebateSummary,
   SSEEvent,
 } from '@/lib/types';
@@ -30,6 +37,23 @@ import { WeChatPanel } from './WeChatPanel';
 interface HealthStatus extends ProviderStatus {
   authRequired: boolean;
 }
+
+/** The status badge of a saved discussion; the colour says what is going on. */
+const STATUS_STYLES: Record<DebateStatus, string> = {
+  running: 'bg-emerald-100 text-emerald-800',
+  completed: 'bg-sky-100 text-sky-800',
+  paused: 'bg-amber-100 text-amber-800',
+  draft: 'bg-slate-100 text-slate-600',
+};
+
+
+/** An icon says the state in a few pixels, so the row still fits on one line. */
+const STATUS_ICONS: Record<DebateStatus, LucideIcon> = {
+  running: Loader2,
+  completed: CheckCircle2,
+  paused: PauseCircle,
+  draft: Circle,
+};
 
 /**
  * 服务端“没有可用密钥”的错误文案（中英文都由 i18n 固定生成）。
@@ -678,6 +702,7 @@ export function DebateWorkspace() {
           ) : (
             debates.map((item) => {
               const selected = activeSession?.id === item.id;
+              const StatusIcon = STATUS_ICONS[item.status] ?? STATUS_ICONS.draft;
               return (
                 <div
                   key={item.id}
@@ -697,14 +722,39 @@ export function DebateWorkspace() {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-semibold">{item.title}</div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
-                      <span>{t('{count} agents', { count: item.agentCount })}</span>
-                      <span>·</span>
-                      <span>
+                    {/* One line only: the tags shrink instead of wrapping. */}
+                    <div className="mt-1 flex items-center gap-1 overflow-hidden whitespace-nowrap">
+                      <span
+                        title={t(item.status)}
+                        className={`inline-flex shrink-0 items-center rounded-md px-1 py-0.5 ${
+                          STATUS_STYLES[item.status] ?? STATUS_STYLES.draft
+                        }`}
+                      >
+                        <StatusIcon
+                          className={`h-3 w-3 ${item.status === 'running' ? 'animate-spin' : ''}`}
+                        />
+                      </span>
+                      <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                         T{item.currentTurn}/{item.maxTurns}
                       </span>
-                      <span>·</span>
-                      <span className="capitalize">{t(item.status)}</span>
+                      <span
+                        title={t('{count} agents', { count: item.agentCount })}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+                      >
+                        <Users className="h-3 w-3" />
+                        {item.agentCount}
+                      </span>
+                      {item.reachedConsensus !== undefined && (
+                        <span
+                          className={`min-w-0 truncate rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                            item.reachedConsensus
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-600'
+                          }`}
+                        >
+                          {item.reachedConsensus ? t('Consensus') : t('Conflict')}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Plus,
@@ -12,6 +12,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/client';
+import { MATERIAL_ACCEPT, uploadMaterials } from '@/lib/materials-client';
 import type { PublicProfile } from '@/lib/settings';
 import { AGENT_COLORS, SCENARIO_TEMPLATES } from '@/lib/templates';
 import type { AgentConfig, DebateSession, ScenarioConfig } from '@/lib/types';
@@ -30,6 +31,9 @@ export function ScenarioModal({ open, onClose, onCreated }: ScenarioModalProps) 
   const [title, setTitle] = useState(DEFAULT_TEMPLATE.title);
   const [scenario, setScenario] = useState<ScenarioConfig>({ ...DEFAULT_TEMPLATE.scenario });
   const [urlsText, setUrlsText] = useState('');
+  const [materialFiles, setMaterialFiles] = useState<File[]>([]);
+  // A failed upload must not create a second discussion on the next try.
+  const createdSessionRef = useRef<DebateSession | null>(null);
   const [agents, setAgents] = useState<AgentConfig[]>(
     DEFAULT_TEMPLATE.agents.map((a) => ({ ...a }))
   );
@@ -137,21 +141,36 @@ export function ScenarioModal({ open, onClose, onCreated }: ScenarioModalProps) 
         .map((u) => u.trim())
         .filter(Boolean);
 
-      const res = await apiFetch('/api/debates', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: title.trim() || scenario.topic.slice(0, 60),
-          scenario: {
-            ...scenario,
-            referenceUrls,
-          },
-          agents,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || t('Failed to create debate'));
-      onCreated(data.session);
+      let session = createdSessionRef.current;
+      if (!session) {
+        const res = await apiFetch('/api/debates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: title.trim() || scenario.topic.slice(0, 60),
+            scenario: {
+              ...scenario,
+              referenceUrls,
+            },
+            agents,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || t('Failed to create debate'));
+        session = data.session as DebateSession;
+        createdSessionRef.current = session;
+      }
+      if (!session) throw new Error(t('Failed to create debate'));
+
+      // The documents are uploaded afterwards: they need the id of the
+      // discussion they belong to.
+      if (materialFiles.length > 0) {
+        await uploadMaterials(session.id, materialFiles);
+        setMaterialFiles([]);
+      }
+
+      createdSessionRef.current = null;
+      onCreated(session);
       onClose();
     } catch (err) {
       setError((err as Error).message);
@@ -237,7 +256,6 @@ export function ScenarioModal({ open, onClose, onCreated }: ScenarioModalProps) 
                 <input
                   type="number"
                   min={2}
-                  max={40}
                   value={scenario.maxTurns}
                   onChange={(e) =>
                     setScenario((s) => ({ ...s, maxTurns: Number(e.target.value) || 10 }))
@@ -340,6 +358,28 @@ export function ScenarioModal({ open, onClose, onCreated }: ScenarioModalProps) 
               className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs focus:border-emerald-500 focus:outline-none"
               placeholder="https://example.com/article"
             />
+          </div>
+
+          {/* Local documents the agents read as material. */}
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              {t('Local material (Optional, uploaded from this computer)')}
+            </label>
+            <p className="mb-1.5 text-[11px] text-slate-500">
+              {t('The agents read these documents as part of the discussion material.')}
+            </p>
+            <input
+              type="file"
+              multiple
+              accept={MATERIAL_ACCEPT}
+              onChange={(e) => setMaterialFiles(Array.from(e.target.files || []))}
+              className="block w-full text-xs text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-600 hover:file:bg-slate-200"
+            />
+            {materialFiles.length > 0 && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                {t('{count} file(s) selected', { count: materialFiles.length })}
+              </p>
+            )}
           </div>
 
           {/* Agents Section */}

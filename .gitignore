@@ -4,6 +4,7 @@ out/
 .env
 .env*.local
 data/debates/
+data/uploads/
 # Model keys configured through the Settings page.
 data/settings.json
 data/settings.json.tmp

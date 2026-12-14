@@ -45,6 +45,16 @@ const ZH: Record<string, string> = {
   'Search: {backend} · Storage: local JSON': '检索：{backend} · 存储：本地 JSON',
   'Aux model: {provider} · {model}': '辅助模型：{provider} · {model}',
   'Saved Discussions ({count})': '已保存的讨论（{count}）',
+  'Continue discussion': '追加讨论',
+  'Focus for the next turns': '下一轮的讨论焦点',
+  'Tell the panel what to dig into, or leave it empty to just let them continue.':
+    '告诉 panel 接下来要深挖什么，留空则直接继续讨论。',
+  'Adjust the topic, the goal or add a focus before the discussion continues.':
+    '在讨论继续之前，可以调整议题、目标或补充讨论焦点。',
+  'The participant asked the group to focus on: {focus}':
+    '参与者希望本轮重点讨论：{focus}',
+  Consensus: '已达成共识',
+  Conflict: '存在分歧',
   'No debates yet.': '还没有任何辩论。',
   '{count} agents': '{count} 位 Agent',
   'Delete debate': '删除辩论',
@@ -334,8 +344,9 @@ const ZH: Record<string, string> = {
   'Debate session was deleted': '辩论会话已被删除',
   'Debate session was deleted.': '辩论会话已被删除。',
   'Debate loop failed': '辩论流程执行失败',
-  'Turn budget exhausted (limit {limit}): the participant\'s question was recorded, but no additional agent turn could be scheduled.':
-    '轮数预算已用尽（上限 {limit}）：参与者的问题已记录，但无法再安排 Agent 发言。',
+
+  'The discussion is closed after {turns} turns. {headline} — the full consensus and conflict map is in the Outcome panel.':
+    '讨论在第 {turns} 轮后结束。{headline} —— 完整的共识与分歧图谱见「结论」面板。',
   'The moderator already ended the discussion. Refreshing the final outcome...':
     '主持人已结束讨论，正在刷新最终结论……',
   'Reached max turns ({max}). Generating final outcome...': '已达到最大轮数（{max}），正在生成最终结论……',
@@ -392,6 +403,27 @@ const ZH: Record<string, string> = {
   'HTTP {status} fetching {url}': '抓取 {url} 时返回 HTTP {status}',
   'No readable text extracted from page.': '未能从页面提取到可读文本。',
   'Failed to fetch reference URL: {message}': '参考链接抓取失败：{message}',
+
+  // 服务端：本地材料
+  'Invalid upload': '上传内容无效',
+  'No file was uploaded.': '没有上传任何文件。',
+  'Too many materials (limit {limit}).': '材料过多（上限 {limit} 个）。',
+  'Unsupported file type: {name}': '不支持的文件类型：{name}',
+  'The file is too large (max {max} KB): {name}': '文件过大（上限 {max} KB）：{name}',
+  'The file has no readable text: {name}': '文件没有可读内容：{name}',
+  'Uploaded material (the source documents of this discussion):':
+    '上传的材料（本次讨论的原始资料）：',
+
+  // 界面：本地材料
+  'Local material': '本地材料',
+  'Local material (Optional, uploaded from this computer)':
+    '本地材料（可选，从本机上传文件）',
+  'The agents read these documents as part of the discussion material.':
+    'Agent 会把这些文档作为讨论材料来阅读。',
+  '{count} file(s) selected': '已选择 {count} 个文件',
+  'Add material': '添加材料',
+  'Remove material': '移除材料',
+  'No material uploaded yet.': '还没有上传材料。',
 };
 
 /**

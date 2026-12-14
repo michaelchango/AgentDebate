@@ -30,7 +30,7 @@ export const SCENARIO_TEMPLATES: ScenarioTemplate[] = [
       background:
         'Current monolith serves 400 enterprise customers at ~1,200 RPS peak. Deployments take 18 minutes and occasional noisy-neighbor CPU spikes happen during nightly PDF/AI batch jobs.',
       referenceUrls: [],
-      maxTurns: 10,
+      maxTurns: 40,
       language: 'en',
       consensusThreshold: 25,
     },
@@ -81,7 +81,7 @@ export const SCENARIO_TEMPLATES: ScenarioTemplate[] = [
       background:
         '公司有 2 名专职算法/MLOps 工程师，预算有限（年预算约 60 万人民币），部分业务涉及脱敏后的客户合同与内部风控规则。',
       referenceUrls: [],
-      maxTurns: 10,
+      maxTurns: 40,
       language: 'zh',
       consensusThreshold: 25,
     },
@@ -129,7 +129,7 @@ export const SCENARIO_TEMPLATES: ScenarioTemplate[] = [
       background:
         'Recent global trials (UK, Iceland) reported maintained output and lower burnout, while critics worry about client responsiveness and startup pace.',
       referenceUrls: [],
-      maxTurns: 10,
+      maxTurns: 40,
       language: 'en',
       consensusThreshold: 25,
     },

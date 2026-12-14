@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { isAuthorized, unauthorizedResponse } from '@/lib/auth';
 import { getRequestLocale, translate } from '@/lib/i18n';
 import {
+  buildClosingMessage,
   generateDebateOutcome,
   pauseDebateRun,
   waitForDebateIdle,
@@ -58,13 +59,19 @@ export async function POST(
     }
 
     const outcome = await generateDebateOutcome(session, undefined, locale);
+    // The moderator closes the discussion with a statement, so the chat does
+    // not stop without a word.
+    const closing = buildClosingMessage(session, outcome, locale);
+    // The report covers the closing statement as well, so it must not look stale.
+    const reported = { ...outcome, generatedAt: closing.timestamp };
     const saved = await updateDebate(id, (latest) => {
-      latest.outcome = outcome;
+      latest.outcome = reported;
       latest.status = 'completed';
       latest.lastError = undefined;
+      latest.messages.push(closing);
     });
 
-    return NextResponse.json({ outcome, session: saved ?? session });
+    return NextResponse.json({ outcome: reported, session: saved ?? session });
   } catch (err) {
     return NextResponse.json(
       { error: (err as Error).message || translate(locale, 'Failed to generate outcome') },

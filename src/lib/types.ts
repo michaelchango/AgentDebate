@@ -20,6 +20,14 @@ export interface AgentConfig {
   modelConfig?: AgentModelConfig;
 }
 
+/** A document the participant uploaded for the agents to read. */
+export interface MaterialRef {
+  id: string;
+  name: string;
+  bytes: number;
+  chars: number;
+}
+
 export interface ScenarioConfig {
   topic: string;
   goal: string;
@@ -28,6 +36,10 @@ export interface ScenarioConfig {
   maxTurns: number;
   language: 'auto' | 'en' | 'zh';
   consensusThreshold: number;
+  /** Documents uploaded by the participant; the agents read them as material. */
+  materials?: MaterialRef[];
+  /** The participant's steering note: what the group should dig into next. */
+  focus?: string;
 }
 
 export interface StancePoint {
